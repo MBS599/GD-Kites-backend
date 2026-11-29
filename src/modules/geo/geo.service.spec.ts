@@ -127,6 +127,21 @@ describe('GeoService', () => {
       expect(fetchMock.mock.calls[0][1].headers['X-Goog-FieldMask']).toContain('addressComponents');
     });
 
+    it('copes with address parts that have no types (Google leaves them out on some places)', async () => {
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          id: 'ChIJ4YHT3RvpwjsRlg96OrDbNUA',
+          displayName: { text: 'Kondhwa' },
+          formattedAddress: 'Kondhwa, Pune, Maharashtra 411048, India',
+          location: { latitude: 18.47, longitude: 73.89 },
+          addressComponents: [{ longText: 'XYZ+12' }, { longText: 'Pune', types: ['locality'] }, { longText: '411048', types: ['postal_code'] }],
+        }),
+      }) as never;
+      const place = await new GeoService(config('key-123')).details('ChIJ4YHT3RvpwjsRlg96OrDbNUA', 'session-1234');
+      expect(place).toMatchObject({ lat: 18.47, lng: 73.89, city: 'Pune', pincode: '411048' });
+    });
+
     it('turns a quota error into a friendly 503', async () => {
       global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 429, text: async () => 'quota' }) as never;
       await expect(new GeoService(config('key-123')).autocomplete('pune', 'session-1234')).rejects.toThrow(/Too many searches/);

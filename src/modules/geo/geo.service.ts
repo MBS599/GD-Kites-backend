@@ -35,7 +35,8 @@ export interface PlaceDetails extends Place {
 interface GoogleComponent {
   longText: string;
   shortText?: string;
-  types: string[];
+  /// Google leaves this out on some parts (e.g. plus codes).
+  types?: string[];
 }
 
 const PLACES_URL = 'https://places.googleapis.com/v1';
@@ -85,12 +86,12 @@ export class GeoService {
     if (!res.ok) throw new Error(`Google HTTP ${res.status}`);
     const body = (await res.json()) as {
       status: string;
-      results: { formatted_address: string; address_components: { long_name: string; types: string[] }[] }[];
+      results: { formatted_address: string; address_components?: { long_name: string; types?: string[] }[] }[];
     };
-    if (body.status !== 'OK' || !body.results.length) throw new Error(`Google status ${body.status}`);
+    if (body.status !== 'OK' || !body.results?.length) throw new Error(`Google status ${body.status}`);
     const top = body.results[0];
     const get = (...types: string[]) =>
-      top.address_components.find((c) => types.some((t) => c.types.includes(t)))?.long_name ?? null;
+      (top.address_components ?? []).find((c) => types.some((t) => c.types?.includes(t)))?.long_name ?? null;
     const area = get('sublocality_level_1', 'sublocality', 'neighborhood');
     const city = get('locality', 'administrative_area_level_3');
     const street = get('premise', 'route');
@@ -161,7 +162,7 @@ export class GeoService {
     };
     if (!p.location) throw new ServiceUnavailableException('This place has no map location. Try another result.');
     const comps = p.addressComponents ?? [];
-    const get = (...types: string[]) => comps.find((c) => types.some((t) => c.types.includes(t)))?.longText ?? null;
+    const get = (...types: string[]) => comps.find((c) => types.some((t) => c.types?.includes(t)))?.longText ?? null;
     const area = get('sublocality_level_1', 'sublocality', 'neighborhood');
     const city = get('locality', 'administrative_area_level_3');
     const name = p.displayName?.text ?? null;
