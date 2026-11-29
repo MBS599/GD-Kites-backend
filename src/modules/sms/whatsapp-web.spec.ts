@@ -102,12 +102,15 @@ describe('WhatsApp Web (linked phone)', () => {
   });
 
   it('links with a code only while waiting to be linked, and keeps that session for 3 minutes', async () => {
-    jest.useFakeTimers();
     const { s, fake } = session();
     await s.start();
     await expect(s.pairingCode('919822011122')).rejects.toThrow('not waiting to be linked');
     fake.emit('qr', 'qr-payload');
-    for (let i = 0; i < 40 && !s.qr; i++) await jest.advanceTimersByTimeAsync(50);
+    // The QR image is drawn asynchronously; wait for it on the real clock (a busy CI machine
+    // can take longer than a few fake-timer ticks), then fake the clock for the 3-minute part.
+    for (let i = 0; i < 100 && !s.qr; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(s.qr).not.toBeNull();
+    jest.useFakeTimers({ now: Date.now() });
     expect(await s.pairingCode('919822011122')).toBe('ABCD1234');
     expect(fake.pairingFor).toBe('919822011122');
     // The QR would count as stale after 45 s, but a code is being typed: no restart.
