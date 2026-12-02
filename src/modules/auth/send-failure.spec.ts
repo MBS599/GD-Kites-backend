@@ -8,7 +8,7 @@ describe("code not sent: what the customer is told", () => {
         "whatsapp",
       ),
     ).toBe(
-      "This number is not on WhatsApp. Enter the mobile number you use on WhatsApp.",
+      "This number is not on WhatsApp. Check it: enter the 10-digit number you use on WhatsApp, without +91 or 0 in front.",
     );
   });
   it("a frozen or busy WhatsApp asks to try again", () => {

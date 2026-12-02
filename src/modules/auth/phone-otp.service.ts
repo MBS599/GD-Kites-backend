@@ -243,7 +243,7 @@ export const PHONE_TAKEN_LINK =
 export function sendFailureMessage(error: string | null, channel: 'whatsapp' | 'sms'): string {
   const e = (error ?? '').toLowerCase();
   if (e.includes('not on whatsapp')) {
-    return 'This number is not on WhatsApp. Enter the mobile number you use on WhatsApp.';
+    return 'This number is not on WhatsApp. Check it: enter the 10-digit number you use on WhatsApp, without +91 or 0 in front.';
   }
   if (e.includes('allowlist')) return "Codes can't be sent to this number right now.";
   return channel === 'whatsapp'
