@@ -48,6 +48,7 @@ function session(prisma: any = fakePrisma()) {
   const push = { notifyUser: jest.fn() };
   const cleared = { count: 0 };
   const s = new (class extends WhatsAppWebSession {
+    protected recheckDelayMs = 5;
     protected async createClient() {
       return fake;
     }
@@ -208,6 +209,23 @@ describe('WhatsApp Web (linked phone)', () => {
     fake.getNumberId = () => Promise.reject(new Error('Evaluation failed'));
     expect(await s.isOnWhatsApp('919822011122')).toBeNull();
     expect(s.state).toBe('ready');
+  });
+
+  it('asks again when WhatsApp wrongly says a number is not on WhatsApp', async () => {
+    const { s, fake } = session();
+    await s.start();
+    fake.emit('ready');
+    let calls = 0;
+    const real = fake.getNumberId.bind(fake);
+    fake.getNumberId = (n: string) => (++calls === 1 ? Promise.resolve(null) : real(n));
+    const p = new WhatsAppWebProvider(s);
+    const sent = await p.send({ event: 'test', to: '919822011122', vars: [], text: 'hi' });
+    expect(sent.ref).toBe('msg-1');
+    expect(calls).toBe(2);
+
+    calls = 0;
+    expect(await s.isOnWhatsApp('919822011122')).toBe(true);
+    expect(calls).toBe(2);
   });
 
   it('refuses to send before linking, with a clear message and no retry', async () => {

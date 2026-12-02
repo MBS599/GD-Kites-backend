@@ -242,10 +242,30 @@ describe('GD Kite Center API (e2e)', () => {
       const s = await login('patilkitehouse@gmail.com');
       const r1 = await http.post(`${API}/auth/refresh`).send({ refreshToken: s.refreshToken }).expect(200);
       expect(r1.body.refreshToken).not.toBe(s.refreshToken);
-      // Reusing the old token is treated as theft…
+      const r2 = await http.post(`${API}/auth/refresh`).send({ refreshToken: r1.body.refreshToken }).expect(200);
+      // Reusing a token whose replacement was already used is treated as theft…
       await http.post(`${API}/auth/refresh`).send({ refreshToken: s.refreshToken }).expect(401);
-      // …and kills the rotated token too.
-      await http.post(`${API}/auth/refresh`).send({ refreshToken: r1.body.refreshToken }).expect(401);
+      // …and kills the rotated tokens too.
+      await http.post(`${API}/auth/refresh`).send({ refreshToken: r2.body.refreshToken }).expect(401);
+    });
+
+    it('a refresh retried after a lost response, or two at once, keeps the session', async () => {
+      const s = await login('patilkitehouse@gmail.com');
+      // The app never got r1 (network dropped) and retries with the old token.
+      const r1 = await http.post(`${API}/auth/refresh`).send({ refreshToken: s.refreshToken }).expect(200);
+      const retry = await http.post(`${API}/auth/refresh`).send({ refreshToken: s.refreshToken }).expect(200);
+      expect(retry.body.refreshToken).not.toBe(r1.body.refreshToken);
+      await http.post(`${API}/auth/refresh`).send({ refreshToken: retry.body.refreshToken }).expect(200);
+
+      // Two tabs refresh with the same token at the same moment: both stay signed in.
+      const t = await login('patilkitehouse@gmail.com');
+      const [a, b] = await Promise.all([
+        http.post(`${API}/auth/refresh`).send({ refreshToken: t.refreshToken }),
+        http.post(`${API}/auth/refresh`).send({ refreshToken: t.refreshToken }),
+      ]);
+      expect([a.status, b.status]).toEqual([200, 200]);
+      await http.post(`${API}/auth/refresh`).send({ refreshToken: a.body.refreshToken }).expect(200);
+      await http.post(`${API}/auth/refresh`).send({ refreshToken: b.body.refreshToken }).expect(200);
     });
 
     it('logout revokes the refresh token', async () => {

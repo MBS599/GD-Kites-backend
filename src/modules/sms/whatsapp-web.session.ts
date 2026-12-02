@@ -366,8 +366,7 @@ export class WhatsAppWebSession implements OnModuleInit, OnModuleDestroy {
   sendDocument(to: string, doc: { data: Buffer; filename: string; mimetype: string }, caption: string) {
     const next = this.sendChain.then(async () => {
       const client = this.readyClient();
-      const id = await this.guard(client.getNumberId(to), 'checking the number');
-      if (!id) throw new NotOnWhatsAppError();
+      const id = await this.lookup(client, to);
       const media = await this.createMedia(doc);
       try {
         const sent = await this.guard(client.sendMessage(id._serialized, media, { caption, sendMediaAsDocument: true }), 'sending the file');
@@ -392,15 +391,42 @@ export class WhatsAppWebSession implements OnModuleInit, OnModuleDestroy {
    */
   async isOnWhatsApp(to: string): Promise<boolean | null> {
     if (this.state !== 'ready' || !this.client) return null;
+    const client = this.client;
+    const once = () =>
+      Promise.race([client.getNumberId(to), new Promise<'slow'>((resolve) => setTimeout(() => resolve('slow'), 8_000))]);
     try {
-      const id = await Promise.race([
-        this.client.getNumberId(to),
-        new Promise<'slow'>((resolve) => setTimeout(() => resolve('slow'), 8_000)),
-      ]);
+      let id = await once();
+      if (id === null) {
+        // WhatsApp Web sometimes answers "no such user" for real users (busy or throttled): ask again.
+        await new Promise((r) => setTimeout(r, this.recheckDelayMs));
+        id = await once();
+        if (id === null) this.logger.log(`Number check: ${maskNumber(to)} not on WhatsApp (asked twice).`);
+      }
       return id === 'slow' ? null : !!id;
     } catch {
       return null;
     }
+  }
+
+  /** Wait before asking WhatsApp again about a number it said isn't on WhatsApp. Overridable in tests. */
+  protected recheckDelayMs = 2_000;
+
+  /**
+   * The WhatsApp chat id for a number. WhatsApp Web's lookup now and then says "not on WhatsApp"
+   * for numbers that are (when it's busy or throttling lookups), so a "no" is checked once more
+   * before giving up.
+   */
+  private async lookup(client: WebClient, to: string) {
+    const first = await this.guard(client.getNumberId(to), 'checking the number');
+    if (first) return first;
+    await new Promise((r) => setTimeout(r, this.recheckDelayMs));
+    const second = await this.guard(client.getNumberId(to), 'checking the number');
+    if (second) {
+      this.logger.warn(`WhatsApp said ${maskNumber(to)} is not on WhatsApp, then found it on the second check.`);
+      return second;
+    }
+    this.logger.warn(`Not sent: WhatsApp says ${maskNumber(to)} is not on WhatsApp (checked twice).`);
+    throw new NotOnWhatsAppError();
   }
 
   private readyClient() {
@@ -430,8 +456,7 @@ export class WhatsAppWebSession implements OnModuleInit, OnModuleDestroy {
     const wait = this.lastSendAt + gap + Math.floor(Math.random() * gap) - Date.now();
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     const client = this.client;
-    const id = await this.guard(client.getNumberId(to), 'checking the number');
-    if (!id) throw new NotOnWhatsAppError();
+    const id = await this.lookup(client, to);
     let sent: { id?: { _serialized?: string } } | undefined;
     try {
       sent = await this.guard(client.sendMessage(id._serialized, text), 'sending');
@@ -505,6 +530,8 @@ export class WhatsAppWebSession implements OnModuleInit, OnModuleDestroy {
       .catch(() => undefined);
   }
 }
+
+const maskNumber = (n: string) => `${n.slice(0, 4)}******${n.slice(-2)}`;
 
 export class WebNotReadyError extends Error {}
 /** The browser behind WhatsApp Web froze or closed; it is being restarted. */

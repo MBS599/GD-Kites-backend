@@ -74,12 +74,13 @@ export class SmsService {
 
   /**
    * Is the number (91XXXXXXXXXX) on WhatsApp? Only known when messages go through WhatsApp Web;
-   * null otherwise or when WhatsApp isn't connected. Answers are kept for a day.
+   * null otherwise or when WhatsApp isn't connected. A "yes" is kept for a day; a "no" only for
+   * 10 minutes, since WhatsApp Web sometimes wrongly says no and the customer will try again.
    */
   async isOnWhatsApp(phone: string): Promise<boolean | null> {
     if (this.provider.name !== 'wwebjs') return null;
     const hit = this.waChecks.get(phone);
-    if (hit && hit.at > Date.now() - 24 * 3600_000) return hit.on;
+    if (hit && hit.at > Date.now() - (hit.on ? 24 * 3600_000 : 10 * 60_000)) return hit.on;
     const on = await this.webSession.isOnWhatsApp(phone);
     if (on !== null) {
       if (this.waChecks.size > 5000) this.waChecks.clear();
