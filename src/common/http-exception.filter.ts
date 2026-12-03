@@ -15,6 +15,34 @@ const CODES: Record<number, string> = {
 };
 
 /**
+ * A user-facing 4xx the admin still wants in the error log, with a note the user doesn't see
+ * (e.g. the masked number WhatsApp turned down).
+ */
+export class LoggedHttpException extends HttpException {
+  constructor(
+    response: { message: string; code?: string },
+    status: number,
+    readonly logNote: string,
+  ) {
+    super(response, status);
+  }
+}
+
+/** Which client sent the request: the app sends X-App-Platform / X-App-Version (from build 105 on). */
+export function clientOf(req: Request | undefined): { platform: string | null; appVersion: string | null; device: string | null } {
+  const header = (name: string) => {
+    const v = req?.headers?.[name];
+    return typeof v === 'string' && v.trim() ? v.trim().slice(0, 40) : null;
+  };
+  const rawUa = req?.headers?.['user-agent'];
+  const ua = typeof rawUa === 'string' && rawUa ? rawUa.slice(0, 200) : null;
+  let platform = header('x-app-platform');
+  // Older app builds send no headers; Dart's HTTP client still names itself.
+  if (!platform && ua) platform = ua.startsWith('Dart/') ? 'app (older build)' : 'browser';
+  return { platform, appVersion: header('x-app-version'), device: ua };
+}
+
+/**
  * Every error leaves the API as `{ error: { code, message, details? } }`.
  * `message` is always safe to show to end users.
  */
@@ -27,7 +55,9 @@ export class ApiExceptionFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost) {
     const res = host.switchToHttp().getResponse<Response>();
     const { status, message, details, code } = this.describe(exception);
-    if (status >= 500) this.record(exception, host.switchToHttp().getRequest<Request & { user?: { id: string } }>());
+    if (status >= 500 || exception instanceof LoggedHttpException) {
+      this.record(exception, host.switchToHttp().getRequest<Request & { user?: { id: string } }>());
+    }
     res.status(status).json({ error: { code: code ?? CODES[status] ?? 'error', message, details } });
   }
 
@@ -35,12 +65,14 @@ export class ApiExceptionFilter implements ExceptionFilter {
   private record(e: unknown, req: Request & { user?: { id: string } }) {
     if (!this.prisma) return;
     const err = e instanceof Error ? e : new Error(String(e));
+    const note = e instanceof LoggedHttpException ? ` [${e.logNote}]` : '';
     this.prisma.errorLog
       .create({
         data: {
           source: 'server',
           userId: req?.user?.id ?? null,
-          message: err.message.slice(0, 2000),
+          message: `${err.message}${note}`.slice(0, 2000),
+          ...clientOf(req),
           stack: err.stack?.slice(0, 8000) ?? null,
           screen: req ? `${req.method} ${(req.originalUrl ?? req.url ?? '').split('?')[0]}`.slice(0, 200) : null,
         },

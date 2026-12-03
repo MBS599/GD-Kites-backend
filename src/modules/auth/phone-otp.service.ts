@@ -8,12 +8,14 @@ import {
   ServiceUnavailableException,
   UnprocessableEntityException,
 } from '@nestjs/common';
+import { LoggedHttpException } from '../../common/http-exception.filter';
 import { phoneInUse } from '../../common/phone-unique';
 import type { UserWithDriver } from '../../common/serializers';
 import { AppConfig } from '../../config/app-config.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { hashOtp, OtpGenerator, sameHash } from '../sms/otp';
 import { normalizeIndianMobile, SmsService } from '../sms/sms.service';
+import { maskNumber } from '../sms/whatsapp-web.session';
 
 export const LOGIN_OTP = {
   digits: 6,
@@ -110,7 +112,13 @@ export class PhoneOtpService {
       await this.prisma.otpChallenge
         .update({ where: { id: challenge.id }, data: { consumedAt: new Date(), failure: `not sent: ${sent.error ?? sent.status}`.slice(0, 200) } })
         .catch(() => undefined);
-      throw new ServiceUnavailableException(sendFailureMessage(sent.error, this.channel));
+      const message = sendFailureMessage(sent.error, this.channel);
+      // The number was checked and WhatsApp doesn't know it: the user's input, not an outage.
+      // Still logged (masked) so admins can tell a cut-off number ("9191…") from a real one.
+      if (isNotOnWhatsApp(sent.error)) {
+        throw new LoggedHttpException({ message, code: 'not_on_whatsapp' }, HttpStatus.BAD_REQUEST, `number ${maskNumber(phone)}`);
+      }
+      throw new ServiceUnavailableException(message);
     }
     return {
       sentTo: display(phone),
@@ -239,10 +247,15 @@ export class PhoneOtpService {
 export const PHONE_TAKEN_LINK =
   'This number already has a GD Kites account. Sign out, then sign in with this mobile number to use that account.';
 
+/** The gateway checked the number and WhatsApp says it has no account. */
+export function isNotOnWhatsApp(error: string | null): boolean {
+  return (error ?? '').toLowerCase().includes('not on whatsapp');
+}
+
 /** What the customer sees when the code could not be sent, by the gateway's error. */
 export function sendFailureMessage(error: string | null, channel: 'whatsapp' | 'sms'): string {
   const e = (error ?? '').toLowerCase();
-  if (e.includes('not on whatsapp')) {
+  if (isNotOnWhatsApp(error)) {
     return 'This number is not on WhatsApp. Check it: enter the 10-digit number you use on WhatsApp, without +91 or 0 in front.';
   }
   if (e.includes('allowlist')) return "Codes can't be sent to this number right now.";

@@ -531,7 +531,8 @@ export class WhatsAppWebSession implements OnModuleInit, OnModuleDestroy {
   }
 }
 
-const maskNumber = (n: string) => `${n.slice(0, 4)}******${n.slice(-2)}`;
+/** "919822011122" → "9198******22": country code + 2 digits shows a cut-off number ("9191…"). */
+export const maskNumber = (n: string) => `${n.slice(0, 4)}******${n.slice(-2)}`;
 
 export class WebNotReadyError extends Error {}
 /** The browser behind WhatsApp Web froze or closed; it is being restarted. */
