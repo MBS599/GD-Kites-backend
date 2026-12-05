@@ -110,6 +110,9 @@ export class WhatsAppProvider implements SmsProvider {
   }
 }
 
+const OTP_READY_WAIT_MS = 12_000;
+const READY_WAIT_MS = 3 * 60_000;
+
 /**
  * WhatsApp through a phone linked to whatsapp-web.js (unofficial, free).
  * Sends the plain message text; no Meta templates needed.
@@ -120,9 +123,12 @@ export class WhatsAppWebProvider implements SmsProvider {
 
   async send(req: SmsRequest) {
     try {
+      // WhatsApp restarting (deploy, dropped connection): wait for it. A sign-in code only briefly,
+      // since the app gives up on the request after 20 s; other messages up to 3 minutes.
+      const waitMs = req.event === 'loginOtp' ? OTP_READY_WAIT_MS : READY_WAIT_MS;
       const ref = req.document
-        ? await this.session.sendDocument(req.to, req.document, req.text)
-        : await this.session.send(req.to, req.text);
+        ? await this.session.sendDocument(req.to, req.document, req.text, waitMs)
+        : await this.session.send(req.to, req.text, waitMs);
       return { ref: ref ?? undefined };
     } catch (e) {
       // Not linked / not on WhatsApp: retrying won't help. Anything else (browser hiccup) might.

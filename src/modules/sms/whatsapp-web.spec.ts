@@ -38,7 +38,7 @@ const config = (over: Record<string, unknown> = {}) =>
   ({ get: (k: string) => ({ MESSAGING_PROVIDER: 'wwebjs', WWEBJS_SESSION_DIR: '.x', WWEBJS_MIN_GAP_MS: 50, ...over })[k] }) as any;
 
 const fakePrisma = () => ({
-  smsMessage: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+  smsMessage: { updateMany: jest.fn().mockResolvedValue({ count: 1 }), findFirst: jest.fn().mockResolvedValue(null) },
   appSettings: { upsert: jest.fn().mockResolvedValue({}) },
   user: { findMany: jest.fn().mockResolvedValue([{ id: 'admin-1' }]) },
 });
@@ -49,6 +49,7 @@ function session(prisma: any = fakePrisma()) {
   const cleared = { count: 0 };
   const s = new (class extends WhatsAppWebSession {
     protected recheckDelayMs = 5;
+    protected readyPollMs = 5;
     protected async createClient() {
       return fake;
     }
@@ -226,6 +227,41 @@ describe('WhatsApp Web (linked phone)', () => {
     calls = 0;
     expect(await s.isOnWhatsApp('919822011122')).toBe(true);
     expect(calls).toBe(2);
+  });
+
+  it('a message sent while WhatsApp is starting waits for it instead of failing', async () => {
+    const { s, fake } = session();
+    await s.start(); // starting: no QR, not ready yet
+    expect(s.state).toBe('starting');
+    const sending = new WhatsAppWebProvider(s).send({ event: 'test', to: '919822011122', vars: [], text: 'hi' });
+    setTimeout(() => fake.emit('ready'), 30);
+    expect((await sending).ref).toBe('msg-1');
+  });
+
+  it('a sign-in code waits only briefly for WhatsApp to start', async () => {
+    const { s } = session();
+    await s.start();
+    const started = Date.now();
+    await s.whenReady(40);
+    expect(s.state).toBe('starting');
+    expect(Date.now() - started).toBeGreaterThanOrEqual(35);
+  });
+
+  it('a number WhatsApp delivered to before is not refused when the lookup wrongly says no', async () => {
+    const prisma = fakePrisma();
+    const { s, fake } = session(prisma);
+    await s.start();
+    fake.emit('ready');
+    fake.onWhatsApp.clear(); // the lookup now says "no" for everyone
+    const p = new WhatsAppWebProvider(s);
+    const refused = await p.send({ event: 'test', to: '919822011122', vars: [], text: 'hi' }).catch((e) => e);
+    expect(refused.message).toContain('not on WhatsApp');
+
+    prisma.smsMessage.findFirst.mockResolvedValue({ id: 'm1' }); // delivered before
+    const sent = await p.send({ event: 'test', to: '919822011122', vars: [], text: 'hi again' });
+    expect(sent.ref).toBeDefined();
+    expect(fake.sent.at(-1)).toMatchObject({ chatId: '919822011122@c.us', text: 'hi again' });
+    expect(await s.isOnWhatsApp('919822011122')).toBe(true);
   });
 
   it('refuses to send before linking, with a clear message and no retry', async () => {

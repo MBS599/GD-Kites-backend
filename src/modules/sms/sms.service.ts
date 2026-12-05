@@ -12,7 +12,7 @@ import {
   type SmsProvider,
 } from './sms.providers';
 import { WhatsAppWebSession } from './whatsapp-web.session';
-import { clipVars, maskSecret, renderSms, SMS_EVENTS, type SmsEvent } from './sms.templates';
+import { clipVars, maskSecret, renderSms, secretVarOf, SMS_EVENTS, type SmsEvent } from './sms.templates';
 import { renderWhatsApp } from './whatsapp.templates';
 import { pushFor, PushService, reviewPush } from './push.service';
 
@@ -302,6 +302,25 @@ export class SmsService {
     return this.process({ event: 'test', to, vars: [], userId }, { dedupe: false });
   }
 
+  /**
+   * Admin "Resend" from the message log: the same text to the same number again, now, waiting
+   * for WhatsApp's answer (e.g. after WhatsApp was reconnected). Bypasses dedupe and "messages off".
+   * The result is a new log row; the old one stays as it was.
+   */
+  async resend(id: string) {
+    const m = await this.prisma.smsMessage.findUnique({ where: { id } });
+    if (!m) return null;
+    const why = m.event === 'orderBill' ? 'The bill is resent from its order.' : resendBlocked(m.event, this.provider.name);
+    if (why) throw new ResendBlockedError(why);
+    const job: Job = { event: m.event as SmsEvent, to: m.to, vars: [], userId: m.userId ?? undefined, orderId: m.orderId ?? undefined };
+    const to = normalizeIndianMobile(m.to);
+    if (!to) return this.record(job, 'SKIPPED', 'Invalid Indian mobile number', m.body);
+    if (this.allowlist.size && !this.allowlist.has(to)) {
+      return this.record({ ...job, to }, 'SKIPPED', 'Testing allowlist: number not in MESSAGING_ALLOWLIST', m.body);
+    }
+    return this.deliver({ ...job, to }, [], m.body, m.body);
+  }
+
   // ------------------------------------------------------------ recipients
 
   /** Push (free, always) plus WhatsApp/SMS (unless the user turned messages off). */
@@ -368,7 +387,6 @@ export class SmsService {
     const text = this.render(job.event, vars);
     // What we store: one-time codes masked.
     const logText = this.render(job.event, vars, true) + (job.document ? ` [attached ${job.document.filename}]` : '');
-    const live = this.provider.name !== 'log';
 
     if (opts.dedupe) {
       const dup = await this.prisma.smsMessage.findFirst({
@@ -383,6 +401,12 @@ export class SmsService {
       if (dup) return dup;
     }
 
+    return this.deliver(job, vars, text, logText);
+  }
+
+  /** Sends with retries on passing failures and records the outcome. */
+  private async deliver(job: Job, vars: string[], text: string, logText: string) {
+    const live = this.provider.name !== 'log';
     for (let attempt = 0; ; attempt++) {
       try {
         const { ref } = await this.provider.send({ event: job.event, to: job.to, vars, text, document: job.document });
@@ -426,6 +450,25 @@ export class SmsService {
     });
   }
 }
+
+/**
+ * Why a logged message can't be sent again as it is (null = it can). The log keeps one-time codes
+ * as dots and never keeps files; the WhatsApp Cloud API needs the template values, not the text.
+ * The bill is resent from the order instead (a fresh PDF).
+ */
+export function resendBlocked(event: string, provider: string): string | null {
+  if (event === 'orderBill') return null; // handled by the bill: a fresh PDF
+  if (!SMS_EVENTS.includes(event as SmsEvent)) return 'Unknown message type.';
+  if (secretVarOf(event as SmsEvent) !== undefined) {
+    return event === 'loginOtp'
+      ? 'Sign-in codes are not resent: the customer taps "Resend code" in the app.'
+      : 'This message has a one-time code, which the log does not keep. Resend the code from the order.';
+  }
+  if (provider === 'whatsapp') return 'Resending from the log needs the linked WhatsApp phone (WhatsApp Web).';
+  return null;
+}
+
+export class ResendBlockedError extends Error {}
 
 const money = (v: { toString(): string } | number) => Math.round(Number(v.toString())).toLocaleString('en-IN');
 

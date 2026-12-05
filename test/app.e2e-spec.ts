@@ -782,6 +782,19 @@ describe('GD Kite Center API (e2e)', () => {
       const page = (await http.get(`${API}/sms/messages`).set(auth(admin)).query({ limit: 2 }).expect(200)).body;
       expect(page.messages).toHaveLength(2);
       expect(page.nextCursor).toBe(page.messages[1].id);
+
+      // Resend from the log: a new row with the same text; sign-in codes are never resent.
+      const logged = await prisma.smsMessage.findFirstOrThrow({ where: { event: 'test', to: '919822011122' } });
+      const resent = (await http.post(`${API}/sms/messages/${logged.id}/resend`).set(auth(admin)).expect(200)).body;
+      expect(resent).toMatchObject({ status: 'logged', to: '919822011122' });
+      expect(await prisma.smsMessage.count({ where: { event: 'test', to: '919822011122', body: logged.body } })).toBe(2);
+      const otp = await prisma.smsMessage.findFirstOrThrow({ where: { event: 'loginOtp' } });
+      const blocked = (await http.post(`${API}/sms/messages/${otp.id}/resend`).set(auth(admin)).expect(400)).body;
+      expect(blocked.error.message).toContain('Resend code');
+      const listed = (await http.get(`${API}/sms/messages`).set(auth(admin)).query({ limit: 100 }).expect(200)).body.messages;
+      expect(listed.find((m: any) => m.id === otp.id).resendBlocked).toContain('Resend code');
+      expect(listed.find((m: any) => m.id === logged.id).resendBlocked).toBeNull();
+      await http.post(`${API}/sms/messages/${logged.id}/resend`).set(auth(customer)).expect(403);
       await http.get(`${API}/sms/messages`).set(auth(customer)).expect(403);
       await http.post(`${API}/sms/test`).set(auth(driver)).send({}).expect(403);
     });

@@ -269,6 +269,7 @@ export class WhatsAppWebSession implements OnModuleInit, OnModuleDestroy {
     this.alerted = false;
     this.triedFresh = false;
     this.state = 'ready';
+    this.readyAt = Date.now();
     this.qr = null;
     this.lastError = null;
     this.logger.log(`WhatsApp linked (${this.number ?? 'number pending'}) — ${how}.`);
@@ -295,6 +296,24 @@ export class WhatsAppWebSession implements OnModuleInit, OnModuleDestroy {
   }
 
   private readyPoll?: NodeJS.Timeout;
+  /** When WhatsApp last became ready (number lookups are unreliable for a while after). */
+  private readyAt = 0;
+
+  /**
+   * After a deploy or a dropped connection WhatsApp Web takes a minute or so to come back.
+   * Messages wait for it (up to [maxMs]) instead of failing straight away. Only while it is
+   * coming back by itself: waiting for the QR code to be scanned, or failed, needs a person,
+   * and waiting then would only hold up the queue.
+   */
+  async whenReady(maxMs: number) {
+    const until = Date.now() + maxMs;
+    while ((this.state === 'starting' || this.state === 'disconnected') && Date.now() < until) {
+      await new Promise((r) => setTimeout(r, Math.min(this.readyPollMs, Math.max(until - Date.now(), 1))));
+    }
+  }
+
+  /** How often [whenReady] looks. Overridable in tests. */
+  protected readyPollMs = 1_000;
 
   /**
    * whatsapp-web.js sometimes never emits "ready" when it restores a saved
@@ -363,7 +382,8 @@ export class WhatsAppWebSession implements OnModuleInit, OnModuleDestroy {
    * account doesn't look like a bulk sender.
    */
   /** A file (the bill PDF) with a caption, queued with the text messages. */
-  sendDocument(to: string, doc: { data: Buffer; filename: string; mimetype: string }, caption: string) {
+  async sendDocument(to: string, doc: { data: Buffer; filename: string; mimetype: string }, caption: string, waitMs = 0) {
+    await this.whenReady(waitMs);
     const next = this.sendChain.then(async () => {
       const client = this.readyClient();
       const id = await this.lookup(client, to);
@@ -400,12 +420,21 @@ export class WhatsAppWebSession implements OnModuleInit, OnModuleDestroy {
         // WhatsApp Web sometimes answers "no such user" for real users (busy or throttled): ask again.
         await new Promise((r) => setTimeout(r, this.recheckDelayMs));
         id = await once();
+        if (id === null && (await this.deliveredBefore(to))) return true;
         if (id === null) this.logger.log(`Number check: ${maskNumber(to)} not on WhatsApp (asked twice).`);
       }
       return id === 'slow' ? null : !!id;
     } catch {
       return null;
     }
+  }
+
+  /** WhatsApp has reported a message to this number as delivered or read (so it is on WhatsApp). */
+  private async deliveredBefore(to: string) {
+    const hit = await this.prisma.smsMessage
+      .findFirst({ where: { to, deliveryStatus: { in: ['delivered', 'read'] } }, select: { id: true } })
+      .catch(() => null);
+    return !!hit;
   }
 
   /** Wait before asking WhatsApp again about a number it said isn't on WhatsApp. Overridable in tests. */
@@ -425,6 +454,20 @@ export class WhatsAppWebSession implements OnModuleInit, OnModuleDestroy {
       this.logger.warn(`WhatsApp said ${maskNumber(to)} is not on WhatsApp, then found it on the second check.`);
       return second;
     }
+    // Just after start-up WhatsApp Web is still syncing and says "no" more often: ask once more.
+    if (Date.now() - this.readyAt < JUST_STARTED_MS) {
+      await new Promise((r) => setTimeout(r, this.recheckDelayMs * 3));
+      const third = await this.guard(client.getNumberId(to), 'checking the number');
+      if (third) {
+        this.logger.warn(`WhatsApp found ${maskNumber(to)} only on the third check (just started).`);
+        return third;
+      }
+    }
+    // WhatsApp has confirmed delivery to this number before: it is on WhatsApp, the lookup is wrong.
+    if (await this.deliveredBefore(to)) {
+      this.logger.warn(`WhatsApp says ${maskNumber(to)} is not on WhatsApp, but earlier messages were delivered: sending anyway.`);
+      return { _serialized: `${to}@c.us` };
+    }
     this.logger.warn(`Not sent: WhatsApp says ${maskNumber(to)} is not on WhatsApp (checked twice).`);
     throw new NotOnWhatsAppError();
   }
@@ -438,7 +481,9 @@ export class WhatsAppWebSession implements OnModuleInit, OnModuleDestroy {
     return this.client;
   }
 
-  send(to: string, text: string) {
+  /** Sends one text; waits up to [waitMs] for WhatsApp to be connected first. */
+  async send(to: string, text: string, waitMs = 0) {
+    await this.whenReady(waitMs);
     const next = this.sendChain.then(() => this.sendNow(to, text));
     this.sendChain = next.catch(() => undefined);
     return next;
@@ -539,6 +584,8 @@ export class WebNotReadyError extends Error {}
 export class WebStuckError extends Error {}
 
 const SEND_TIMEOUT_MS = 25_000;
+/** For this long after becoming ready, a "not on WhatsApp" gets one more check. */
+const JUST_STARTED_MS = 3 * 60_000;
 /** Puppeteer errors meaning the page or browser is gone or frozen. */
 const BROWSER_DEAD = /timed out|Protocol error|Target closed|Session closed|detached Frame|Execution context was destroyed/i;
 export class NotOnWhatsAppError extends Error {
