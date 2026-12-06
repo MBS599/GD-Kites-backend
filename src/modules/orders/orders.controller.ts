@@ -1,7 +1,7 @@
 import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, IsIn, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength, ValidateNested } from 'class-validator';
 import { CurrentUser, Roles, type AuthUser } from '../../common/auth.decorators';
 import { OrdersService } from './orders.service';
 
@@ -38,6 +38,16 @@ export class PlaceOrderDto {
   @IsUUID() addressId: string;
   /** One of the customer's offers (GET /offers). The discount is worked out on the server. */
   @IsOptional() @IsUUID() offerId?: string;
+}
+
+export class OrderLineDto {
+  @IsUUID() productId: string;
+  @IsInt() @Min(1) @Max(100_000) qty: number;
+}
+
+export class EditOrderItemsDto {
+  /** The order's full new list of items (anything left out is removed). */
+  @ValidateNested({ each: true }) @Type(() => OrderLineDto) @ArrayMinSize(1) @ArrayMaxSize(100) items: OrderLineDto[];
 }
 
 export class AssignDriverDto {
@@ -88,6 +98,17 @@ export class OrdersController {
   @HttpCode(200)
   async cancel(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string) {
     return { order: await this.orders.cancelByCustomer(user, id) };
+  }
+
+  /**
+   * Changes the items. Customer: own order, until the shop confirms it.
+   * Admin: until it is out for delivery. Totals are worked out again on the server.
+   */
+  @Roles('CUSTOMER', 'ADMIN')
+  @Post(':id/items')
+  @HttpCode(200)
+  async editItems(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: EditOrderItemsDto) {
+    return { order: await this.orders.editItems(user, id, dto.items) };
   }
 
   /** Customer: SMS the delivery OTP again (it is also shown in the order screen). */

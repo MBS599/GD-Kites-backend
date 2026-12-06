@@ -141,6 +141,11 @@ model AppSettings {
   deliveryVehicleType   VehicleType? @relation("DeliveryChargeVehicle", fields: [deliveryVehicleTypeId], references: [id], onDelete: SetNull)
   /// Force update: Android builds below this number must update before they can be used (0 = off).
   androidMinBuild       Int          @default(0)
+  /// Optional update: Android builds below this number are asked to update but may skip it (0 = off).
+  androidOptionalBuild  Int          @default(0)
+  /// A newer published build (website APK or Google Play) must be installed before the app can be
+  /// used. Off: it is offered as an optional update the user may skip.
+  newBuildsRequired     Boolean      @default(true)
   /// "Send by courier" offered at checkout.
   courierEnabled        Boolean      @default(true)
   /// Packing charge for courier orders, in rupees (the only charge besides the goods).

@@ -25,6 +25,19 @@ export const ORDER_RULES: Record<OrderAction, Rule> = {
   complete: { from: ['OUT_FOR_DELIVERY'], to: 'DELIVERED', roles: ['DRIVER'] },
 };
 
+/**
+ * Who may change an order's items, and until when. Customers: until the shop confirms it.
+ * Admins: until it leaves with the driver (out for delivery). Never once delivered or cancelled.
+ */
+export const EDIT_RULES: Partial<Record<Role, OrderStatus[]>> = {
+  CUSTOMER: ['AWAITING_PAYMENT', 'PENDING'],
+  ADMIN: ['PENDING', 'CONFIRMED', 'ASSIGNED'],
+};
+
+export function canEditOrder(status: OrderStatus, role: Role): boolean {
+  return EDIT_RULES[role]?.includes(status) ?? false;
+}
+
 export const STATUS_LABELS: Record<OrderStatus, string> = {
   AWAITING_PAYMENT: 'Awaiting payment',
   PENDING: 'Pending',
@@ -51,3 +64,12 @@ export function checkTransition(action: OrderAction, current: OrderStatus, role:
   return { ok: true, to: rule.to };
 }
 
+
+export function checkEdit(current: OrderStatus, role: Role): { ok: true } | { ok: false; reason: string } {
+  if (canEditOrder(current, role)) return { ok: true };
+  if (role === 'CUSTOMER' && (current === 'CONFIRMED' || current === 'ASSIGNED')) {
+    return { ok: false, reason: 'This order is already confirmed, so it can no longer be changed. Please call the shop.' };
+  }
+  if (!EDIT_RULES[role]) return { ok: false, reason: `Only customers and admins can change an order.` };
+  return { ok: false, reason: `Cannot change an order that is ${STATUS_LABELS[current].toLowerCase()}.` };
+}

@@ -75,6 +75,10 @@ export class UpdateSettingsDto {
   @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(100_000) courierPackingCharge?: number;
   /** Force update: Android builds below this must update first. 0 turns it off. */
   @IsOptional() @IsInt() @Min(0) @Max(1_000_000_000) androidMinBuild?: number;
+  /** Optional update: Android builds below this are asked to update but may skip it. 0 turns it off. */
+  @IsOptional() @IsInt() @Min(0) @Max(1_000_000_000) androidOptionalBuild?: number;
+  /** Newer published builds must be installed (true) or are offered as a skippable update (false). */
+  @IsOptional() @IsBoolean() newBuildsRequired?: boolean;
   /** Text on the update screens (what changed). Empty/null for the default. */
   @IsOptional()
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() || null : value))
@@ -114,6 +118,8 @@ const out = (s: AppSettings & { deliveryVehicleType: VehicleType | null }) => ({
   /** Customer delivery charge = this vehicle's baseFare + perKm × km (null = default ₹50 + ₹10/km for 5 km, then ₹8/km). */
   deliveryVehicleType: s.deliveryVehicleType ? vehicleTypeOut(s.deliveryVehicleType) : null,
   androidMinBuild: s.androidMinBuild,
+  androidOptionalBuild: s.androidOptionalBuild,
+  newBuildsRequired: s.newBuildsRequired,
   updateMessage: s.updateMessage,
   playStoreLive: s.playStoreLive,
   /** Daily sales summary numbers as 10 digits, e.g. ["9860838860"]; empty = off. */
@@ -206,7 +212,7 @@ export class AppVersionController {
   async version() {
     const s = await this.prisma.appSettings.findUnique({
       where: { id: 1 },
-      select: { androidMinBuild: true, updateMessage: true, playStoreLive: true },
+      select: { androidMinBuild: true, androidOptionalBuild: true, newBuildsRequired: true, updateMessage: true, playStoreLive: true },
     });
     const latest = await this.published();
     const viaPlay = s?.playStoreLive ?? false;
@@ -224,6 +230,10 @@ export class AppVersionController {
         publishedAt: latest?.publishedAt ?? null,
         /** Builds below this must update before the app can be used (0 = no force update). */
         minBuild: s?.androidMinBuild ?? 0,
+        /** Builds below this are asked to update but may skip it (0 = no optional update). */
+        optionalBuild: s?.androidOptionalBuild ?? 0,
+        /** A newer build (latestBuild, or Google Play's) blocks the app until installed; false = skippable. */
+        newBuildsRequired: s?.newBuildsRequired ?? true,
         message: s?.updateMessage ?? null,
         url: this.config.get('APK_URL'),
         /** The app is public on Google Play (admin setting): website installs update from there. */

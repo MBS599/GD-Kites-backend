@@ -1,4 +1,4 @@
-import { checkTransition } from './orderStateMachine';
+import { canEditOrder, checkTransition } from './orderStateMachine';
 import { deliveryChargeFor, driverFareFor, etaMinutes, unitPriceFor } from './pricing';
 import { roadDistanceKm } from './geo';
 
@@ -26,6 +26,19 @@ describe('order state machine', () => {
 
   it('allows re-assigning an assigned order', () => {
     expect(checkTransition('assign', 'ASSIGNED', 'ADMIN')).toEqual({ ok: true, to: 'ASSIGNED' });
+  });
+
+  it('customers edit until confirmed, admins until out for delivery', () => {
+    expect(canEditOrder('AWAITING_PAYMENT', 'CUSTOMER')).toBe(true);
+    expect(canEditOrder('PENDING', 'CUSTOMER')).toBe(true);
+    expect(canEditOrder('CONFIRMED', 'CUSTOMER')).toBe(false);
+    expect(canEditOrder('PENDING', 'ADMIN')).toBe(true);
+    expect(canEditOrder('CONFIRMED', 'ADMIN')).toBe(true);
+    expect(canEditOrder('ASSIGNED', 'ADMIN')).toBe(true);
+    expect(canEditOrder('OUT_FOR_DELIVERY', 'ADMIN')).toBe(false);
+    expect(canEditOrder('DELIVERED', 'ADMIN')).toBe(false);
+    expect(canEditOrder('CANCELLED', 'ADMIN')).toBe(false);
+    expect(canEditOrder('PENDING', 'DRIVER')).toBe(false);
   });
 });
 

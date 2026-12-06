@@ -1075,6 +1075,177 @@ describe('GD Kite Center API (e2e)', () => {
     });
   });
 
+  describe('editing order items', () => {
+    let kite: any;
+    let tape: any;
+    let addressId: string;
+
+    /** A fresh pending order of [qty] Premium kites (₹25 each up to 500). */
+    const place = async (qty = 100, offerId?: string) => {
+      await http.delete(`${API}/cart`).set(auth(customer)).expect(200);
+      await http.post(`${API}/cart/items`).set(auth(customer)).send({ productId: kite.id, qty }).expect(201);
+      return (await http.post(`${API}/orders`).set(auth(customer)).send({ addressId, offerId }).expect(201)).body.order;
+    };
+    const edit = (s: Session, id: string, items: { productId: string; qty: number }[]) =>
+      http.post(`${API}/orders/${id}/items`).set(auth(s)).send({ items });
+
+    beforeAll(async () => {
+      kite = (await http.get(`${API}/products?q=Premium`).set(auth(customer))).body.products[0];
+      tape = (await http.get(`${API}/products?q=tape`).set(auth(customer))).body.products[0];
+      addressId = (await http.get(`${API}/addresses`).set(auth(customer))).body.addresses[0].id;
+    });
+
+    it('customer changes quantities and adds products while pending; totals are worked out again', async () => {
+      const order = await place(100);
+      expect(order.subtotal).toBe(2500);
+      const res = await edit(customer, order.id, [
+        { productId: kite.id, qty: 150 },
+        { productId: tape.id, qty: 2 },
+        { productId: tape.id, qty: 3 }, // same product twice: added up
+      ]).expect(200);
+      const o = res.body.order;
+      expect(o.status).toBe('pending');
+      expect(o.items).toHaveLength(2);
+      const k = o.items.find((i: any) => i.productId === kite.id);
+      const t = o.items.find((i: any) => i.productId === tape.id);
+      expect(k).toMatchObject({ qty: 150, unitPrice: 25 });
+      expect(t.qty).toBe(5);
+      expect(o.subtotal).toBe(150 * 25 + 5 * t.unitPrice);
+      expect(o.total).toBe(o.subtotal + o.deliveryCharge);
+      expect(o.deliveryCharge).toBe(order.deliveryCharge);
+      expect(o.history.some((h: any) => h.note === 'Items changed by customer')).toBe(true);
+
+      // Remove a product.
+      const fewer = (await edit(customer, order.id, [{ productId: kite.id, qty: 150 }]).expect(200)).body.order;
+      expect(fewer.items.map((i: any) => i.productId)).toEqual([kite.id]);
+      expect(fewer.subtotal).toBe(3750);
+      await http.post(`${API}/orders/${order.id}/cancel`).set(auth(customer)).expect(200);
+    });
+
+    it('customer edits only until confirmed; admin until out for delivery', async () => {
+      const order = await place(100);
+      await http.post(`${API}/orders/${order.id}/confirm`).set(auth(admin)).expect(200);
+      const refused = await edit(customer, order.id, [{ productId: kite.id, qty: 200 }]).expect(409);
+      expect(refused.body.error.message).toContain('already confirmed');
+
+      // Admin: confirmed and assigned orders can still change.
+      const byAdmin = (await edit(admin, order.id, [{ productId: kite.id, qty: 200 }]).expect(200)).body.order;
+      expect(byAdmin).toMatchObject({ status: 'confirmed', subtotal: 5000 });
+      expect(byAdmin.history.some((h: any) => h.note === 'Items changed by GD Kite Center')).toBe(true);
+      await http.post(`${API}/orders/${order.id}/assign`).set(auth(admin)).send({ driverId: otherDriver.user.driverId }).expect(200);
+      const assigned = (await edit(admin, order.id, [{ productId: kite.id, qty: 120 }]).expect(200)).body.order;
+      expect(assigned).toMatchObject({ status: 'assigned', subtotal: 3000 });
+      expect(assigned.driver).not.toBeNull();
+
+      // Drivers never edit.
+      await edit(driver, order.id, [{ productId: kite.id, qty: 50 }]).expect(403);
+      await http.post(`${API}/orders/${order.id}/reject`).set(auth(admin)).send({ reason: 'Test done' }).expect(200);
+      // Cancelled: nobody edits.
+      await edit(admin, order.id, [{ productId: kite.id, qty: 50 }]).expect(409);
+    });
+
+    it('no edits once out for delivery or delivered', async () => {
+      const order = await place(100);
+      try {
+        for (const status of ['OUT_FOR_DELIVERY', 'DELIVERED'] as const) {
+          await prisma.order.update({ where: { id: order.id }, data: { status } });
+          await edit(admin, order.id, [{ productId: kite.id, qty: 50 }]).expect(409);
+          await edit(customer, order.id, [{ productId: kite.id, qty: 50 }]).expect(409);
+        }
+        const unchanged = (await http.get(`${API}/orders/${order.id}`).set(auth(admin))).body.order;
+        expect(unchanged.subtotal).toBe(2500);
+      } finally {
+        await prisma.order.update({ where: { id: order.id }, data: { status: 'CANCELLED' } });
+      }
+    });
+
+    it('only the owner can edit; bad lists are refused', async () => {
+      const order = await place(100);
+      const ganesh = await login('shreeganesh.traders@gmail.com');
+      await edit(ganesh, order.id, [{ productId: kite.id, qty: 50 }]).expect(404);
+      await edit(customer, order.id, []).expect(400);
+      await edit(customer, order.id, [{ productId: kite.id, qty: 0 }]).expect(400);
+      await edit(customer, order.id, [{ productId: 'not-a-uuid', qty: 1 }]).expect(400);
+      await edit(customer, order.id, [{ productId: '00000000-0000-4000-8000-000000000000', qty: 1 }]).expect(400);
+      await http.post(`${API}/orders/${order.id}/cancel`).set(auth(customer)).expect(200);
+    });
+
+    it('stock and minimum order are checked; an unchanged line keeps its price even if out of stock now', async () => {
+      const order = await place(100);
+      const manjha = (await http.get(`${API}/products?q=Cotton%20Manjha`).set(auth(customer))).body.products[0];
+      expect(manjha.inStock).toBe(false);
+      try {
+        const out = await edit(customer, order.id, [{ productId: kite.id, qty: 100 }, { productId: manjha.id, qty: 1 }]).expect(409);
+        expect(out.body.error.message).toContain('out of stock');
+
+        // The kite goes out of stock after the order: keeping it as it is still works.
+        await http.patch(`${API}/products/${kite.id}`).set(auth(admin)).send({ inStock: false }).expect(200);
+        const kept = (await edit(customer, order.id, [{ productId: kite.id, qty: 100 }, { productId: tape.id, qty: 1 }]).expect(200)).body.order;
+        expect(kept.items.find((i: any) => i.productId === kite.id)).toMatchObject({ qty: 100, unitPrice: 25 });
+        // ...but more of it can't be added.
+        await edit(customer, order.id, [{ productId: kite.id, qty: 200 }]).expect(409);
+        await http.patch(`${API}/products/${kite.id}`).set(auth(admin)).send({ inStock: true }).expect(200);
+
+        await http.patch(`${API}/settings`).set(auth(admin)).send({ minOrderValue: 3000 }).expect(200);
+        const short = await edit(customer, order.id, [{ productId: kite.id, qty: 100 }]).expect(422);
+        expect(short.body.error.code).toBe('below_minimum_order');
+        expect(short.body.error.details.shortBy).toBe(500);
+        // Nothing changed on a refused edit.
+        const still = (await http.get(`${API}/orders/${order.id}`).set(auth(customer))).body.order;
+        expect(still.items).toHaveLength(2);
+      } finally {
+        await http.patch(`${API}/products/${kite.id}`).set(auth(admin)).send({ inStock: true }).expect(200);
+        await http.patch(`${API}/settings`).set(auth(admin)).send({ minOrderValue: 0 }).expect(200);
+        await http.post(`${API}/orders/${order.id}/cancel`).set(auth(customer)).expect(200);
+      }
+    });
+
+    it('the offer discount follows the new goods total, and its minimum is kept', async () => {
+      const offer = (await http.post(`${API}/admin/offers`).set(auth(admin)).send({
+        title: 'Edit test 10%', kind: 'percent', value: 10, maxDiscount: 1000, minOrder: 2000, customerIds: [customer.user.id],
+      }).expect(201)).body.offer;
+      let orderId = '';
+      try {
+        const order = await place(100, offer.id);
+        orderId = order.id;
+        expect(order.discount).toBe(250);
+        const more = (await edit(customer, order.id, [{ productId: kite.id, qty: 200 }]).expect(200)).body.order;
+        expect(more).toMatchObject({ subtotal: 5000, discount: 500, offerTitle: 'Edit test 10%' });
+        expect(more.total).toBe(5000 - 500 + more.deliveryCharge);
+        const below = await edit(customer, order.id, [{ productId: kite.id, qty: 40 }]).expect(409);
+        expect(below.body.error.message).toContain('Edit test 10%');
+      } finally {
+        if (orderId) await http.post(`${API}/orders/${orderId}/cancel`).set(auth(customer)).expect(200);
+        await http.delete(`${API}/admin/offers/${offer.id}`).set(auth(admin)).expect(204);
+      }
+    });
+
+    it('a courier order paid in full online cannot be edited', async () => {
+      const order = await place(100);
+      try {
+        await prisma.order.update({ where: { id: order.id }, data: { deliveryMode: 'COURIER', paidOnline: order.total } });
+        const res = await edit(admin, order.id, [{ productId: kite.id, qty: 200 }]).expect(409);
+        expect(res.body.error.message).toContain('paid in full');
+      } finally {
+        await prisma.order.update({ where: { id: order.id }, data: { deliveryMode: 'LOCAL', paidOnline: 0, status: 'CANCELLED' } });
+      }
+    });
+
+    it('a changed order is pushed to the customer in realtime', async () => {
+      const order = await place(100);
+      const socket = io(baseUrl, { transports: ['websocket'], auth: { token: customer.accessToken } });
+      try {
+        await new Promise<void>((r) => socket.on('connect', () => r()));
+        const got = new Promise<any>((r) => socket.on('order:updated', (e: any) => e.order.id === order.id && r(e.order)));
+        await edit(admin, order.id, [{ productId: kite.id, qty: 160 }]).expect(200);
+        expect((await got).subtotal).toBe(4000);
+      } finally {
+        socket.close();
+        await http.post(`${API}/orders/${order.id}/cancel`).set(auth(customer)).expect(200);
+      }
+    });
+  });
+
   describe('customer offers', () => {
     it('only the chosen customers see and use an offer; the server works out the discount', async () => {
       const ganesh = await login('shreeganesh.traders@gmail.com');
@@ -2024,6 +2195,21 @@ describe('GD Kite Center API (e2e)', () => {
       expect(live.latestBuild).toBeNull();
       expect(live).toHaveProperty('websiteBuild');
       await http.patch(`${API}/settings`).set(auth(admin)).send({ playStoreLive: false }).expect(200);
+    });
+    it('optional update: the admin sets a skippable build and whether new builds are required', async () => {
+      const v = (await http.get(`${API}/app/version`).expect(200)).body.android;
+      expect(v).toMatchObject({ optionalBuild: 0, newBuildsRequired: true });
+      await http.patch(`${API}/settings`).set(auth(customer)).send({ androidOptionalBuild: 5 }).expect(403);
+      await http.patch(`${API}/settings`).set(auth(admin)).send({ androidOptionalBuild: -1 }).expect(400);
+      await http.patch(`${API}/settings`).set(auth(admin)).send({ newBuildsRequired: 'no' }).expect(400);
+      try {
+        const s = (await http.patch(`${API}/settings`).set(auth(admin)).send({ androidOptionalBuild: 80, newBuildsRequired: false }).expect(200))
+          .body.settings;
+        expect(s).toMatchObject({ androidOptionalBuild: 80, newBuildsRequired: false, androidMinBuild: 0 });
+        expect((await http.get(`${API}/app/version`)).body.android).toMatchObject({ optionalBuild: 80, newBuildsRequired: false, minBuild: 0 });
+      } finally {
+        await http.patch(`${API}/settings`).set(auth(admin)).send({ androidOptionalBuild: 0, newBuildsRequired: true }).expect(200);
+      }
     });
   });
 

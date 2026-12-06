@@ -19,6 +19,8 @@ import {
 
 import { ServiceAreasService } from '../service-areas/service-areas.service';
 import { assertTransition, moveOrder, refreshDriverAvailability } from './order-workflow';
+import { checkEdit } from '../../domain/orderStateMachine';
+import { discountFor } from '../offers/offers.service';
 import { PaymentsService, type CheckoutSession } from '../payments/payments.service';
 import { SettingsService } from '../settings/settings.controller';
 import { OffersService } from '../offers/offers.service';
@@ -396,6 +398,116 @@ export class OrdersService {
     const refunded = await this.payments.refundPaid(id, reason);
     const told = refunded > 0 ? `${reason}. Your delivery charge of Rs ${refunded} will be refunded in 5-7 working days` : reason;
     return this.emit(id, (o) => this.sms.orderCancelled(o, told, revoked));
+  }
+
+  /**
+   * Changes an order's items (quantities, removed or added products) and works the totals
+   * out again. Customers: their own order, until the shop confirms it. Admins: until it is
+   * out for delivery. Lines kept as they were keep their price; changed or new lines get
+   * today's price and must be on sale and in stock. The delivery charge stays as it is
+   * (it depends on the address only); the offer's discount is worked out again.
+   */
+  async editItems(actor: AuthUser, id: string, lines: { productId: string; qty: number }[]) {
+    await this.prisma.tx(async (tx) => {
+      const o = await tx.order.findUnique({ where: { id }, include: { items: true, offer: true } });
+      if (!o || (actor.role === 'CUSTOMER' && o.customerId !== actor.id)) throw new NotFoundException('Order not found.');
+      const check = checkEdit(o.status, actor.role);
+      if (!check.ok) throw new ConflictException(check.reason);
+      if (o.deliveryMode === 'COUNTER') throw new ConflictException('Shop bills cannot be changed here.');
+      if (o.deliveryMode === 'COURIER' && o.paidOnline.gt(0)) {
+        throw new ConflictException('This order is already paid in full online, so its items can no longer be changed.');
+      }
+
+      // Same product twice: one line with the quantities added up.
+      const wanted = new Map<string, number>();
+      for (const l of lines) wanted.set(l.productId, (wanted.get(l.productId) ?? 0) + l.qty);
+      if (wanted.size === 0) throw new BadRequestException('Keep at least one item, or cancel the order instead.');
+
+      const products = await tx.product.findMany({ where: { id: { in: [...wanted.keys()] } }, include: productInclude });
+      const byId = new Map(products.map((p) => [p.id, p]));
+      const before = new Map(o.items.map((i) => [i.productId, i]));
+
+      let subtotal = new Prisma.Decimal(0);
+      const itemRows: Prisma.OrderItemCreateManyInput[] = [];
+      for (const [productId, qty] of wanted) {
+        const old = before.get(productId);
+        if (old && old.qty === qty) {
+          // Unchanged line: keeps the price and name it was ordered at.
+          subtotal = subtotal.add(old.lineTotal);
+          itemRows.push({
+            orderId: id,
+            productId,
+            productName: old.productName,
+            unit: old.unit,
+            qty,
+            unitPrice: old.unitPrice,
+            lineTotal: old.lineTotal,
+            unitCost: old.unitCost,
+            contents: old.contents,
+          });
+          continue;
+        }
+        const p = byId.get(productId);
+        if (!p) throw new BadRequestException('One of the products was not found. Refresh and try again.');
+        const name = productDisplayName(p);
+        if (!p.isActive) throw new BadRequestException(`${name} is no longer available.`);
+        if (!isAvailable(p)) throw new ConflictException(`${name} is out of stock right now.`);
+        if (p.minQty && qty < p.minQty) throw new BadRequestException(`The minimum order for ${name} is ${p.minQty}.`);
+        const total = lineTotal(p, qty);
+        subtotal = subtotal.add(total);
+        itemRows.push({
+          orderId: id,
+          productId,
+          productName: name,
+          unit: p.unit,
+          qty,
+          unitPrice: unitPrice(p, qty),
+          lineTotal: total,
+          unitCost: p.isCombo ? comboCost(p) : p.costPrice,
+          contents: p.isCombo ? comboContents(p.comboItems) : null,
+        });
+      }
+
+      const minimum =
+        (await tx.appSettings.findUnique({ where: { id: 1 }, select: { minOrderValue: true } }))?.minOrderValue ?? new Prisma.Decimal(1000);
+      if (subtotal.lt(minimum)) {
+        const short = minimum.sub(subtotal);
+        throw new UnprocessableEntityException({
+          message: `Minimum order value is ₹${minimum.toNumber().toLocaleString('en-IN')}. Add ₹${short.toNumber().toLocaleString('en-IN')} more.`,
+          code: 'below_minimum_order',
+          details: { minOrderValue: minimum.toNumber(), shortBy: short.toNumber() },
+        });
+      }
+
+      // The offer stays on the order; its discount follows the new goods total.
+      let discount = new Prisma.Decimal(0);
+      if (o.offer) {
+        if (subtotal.lt(o.offer.minOrder)) {
+          const short = o.offer.minOrder.sub(subtotal).toNumber().toLocaleString('en-IN');
+          throw new ConflictException(`The offer "${o.offer.title}" needs ₹${short} more of goods.`);
+        }
+        discount = discountFor(o.offer, subtotal);
+      } else if (o.discount.gt(0)) {
+        // Offer deleted since: keep the rupees it took off, never more than the goods.
+        discount = o.discount.gt(subtotal) ? subtotal : o.discount;
+      }
+      const total = subtotal.sub(discount).add(o.deliveryCharge).add(o.deliveryTax).add(o.paymentFee).add(o.packingCharge);
+
+      // Only if nobody moved the order meanwhile (e.g. the driver just left).
+      const res = await tx.order.updateMany({ where: { id, status: o.status }, data: { subtotal, discount, total } });
+      if (res.count === 0) throw new ConflictException('This order was just updated by someone else. Refresh and try again.');
+      await tx.orderItem.deleteMany({ where: { orderId: id } });
+      await tx.orderItem.createMany({ data: itemRows });
+      await tx.orderStatusHistory.create({
+        data: {
+          orderId: id,
+          status: o.status,
+          actorId: actor.id,
+          note: actor.role === 'ADMIN' ? 'Items changed by GD Kite Center' : 'Items changed by customer',
+        },
+      });
+    });
+    return this.emit(id);
   }
 
   private async emit(id: string, notify?: (o: FullOrder) => void) {
