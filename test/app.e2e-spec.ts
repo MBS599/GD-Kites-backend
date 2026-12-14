@@ -172,6 +172,7 @@ describe('GD Kite Center API (e2e)', () => {
       await otp.request('9123456789');
       const taken = await http.post(`${API}/auth/phone/verify`).set(auth(s)).send({ phone: '9123456789', code: '123456' }).expect(409);
       expect(taken.body.error.message).toContain('already has a GD Kites account');
+      expect(taken.body.error.code).toBe('phone_taken');
       // Recorded for the "customers without a mobile" report: whose code it was and why it failed.
       expect(await prisma.otpChallenge.findFirst({ where: { phone: '919123456789' } })).toMatchObject({
         userId: user.id,

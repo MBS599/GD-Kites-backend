@@ -183,7 +183,10 @@ export class PhoneOtpService {
     try {
       challenge = await this.check(phone, code);
       // One account per number: verified elsewhere, or saved on another account.
-      if (await phoneInUse(this.prisma, phone, userId)) throw new ConflictException(PHONE_TAKEN_LINK);
+      if (await phoneInUse(this.prisma, phone, userId)) {
+        // The code stays valid: the app offers to sign in to that account with it.
+        throw new ConflictException({ message: PHONE_TAKEN_LINK, code: 'phone_taken' });
+      }
     } catch (e) {
       if (latest) await this.fail(latest.id, e instanceof Error ? e.message : String(e));
       throw e;
@@ -245,7 +248,7 @@ export class PhoneOtpService {
 
 /** Shown when "Add your mobile number" finds the number on another account. */
 export const PHONE_TAKEN_LINK =
-  'This number already has a GD Kites account. Sign out, then sign in with this mobile number to use that account.';
+  'This number already has a GD Kites account. Sign in with this number to use that account.';
 
 /** The gateway checked the number and WhatsApp says it has no account. */
 export function isNotOnWhatsApp(error: string | null): boolean {
