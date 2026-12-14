@@ -37,6 +37,11 @@ export class RealtimeService {
     this.server?.to(['admins', `driver:${driver.id}`]).emit('driver:updated', { driver: driverOut(driver) });
   }
 
+  /** Service notice posted, changed or removed (null): every connected app. */
+  noticeUpdated(notice: unknown) {
+    this.server?.emit('notice:updated', { notice });
+  }
+
   /** Live positions go to admins only (and back to the driver's own devices). */
   driverLocation(driverId: string, payload: { lat: number; lng: number; at: string }) {
     this.server?.to(['admins', `driver:${driverId}`]).emit('driver:location', { driverId, ...payload });

@@ -154,6 +154,15 @@ model AppSettings {
   updateMessage         String?
   /// The app is public on Google Play: website-APK installs are sent to Play to update.
   playStoreLive         Boolean      @default(false)
+  /// Service notice shown in the app (e.g. "WhatsApp is down"); null = none.
+  noticeText            String?
+  /// INFO | WARNING
+  noticeLevel           String       @default("WARNING")
+  /// ALL | CUSTOMERS | DRIVERS
+  noticeAudience        String       @default("ALL")
+  /// The notice hides itself after this time; null = until the admin removes it.
+  noticeUntil           DateTime?
+  noticeUpdatedAt       DateTime?
   /// Daily sales summary on WhatsApp: comma-separated numbers (91XXXXXXXXXX); null/empty = off.
   dailySummaryTo        String?
   /// IST hour (0-23) the daily summary goes out; default 10 PM.

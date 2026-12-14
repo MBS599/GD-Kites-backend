@@ -1396,6 +1396,36 @@ describe('GD Kite Center API (e2e)', () => {
       expect(filtered.every((o: any) => o.serviceArea.name === 'Ahilyanagar')).toBe(true);
     });
 
+    it('service notice: admin posts it, everyone (even signed out) reads it, admin removes it', async () => {
+      expect((await http.get(`${API}/notice`).expect(200)).body.notice).toBeNull();
+      await http.put(`${API}/notice`).set(auth(customer)).send({ text: 'WhatsApp is down' }).expect(403);
+      await http.put(`${API}/notice`).send({ text: 'WhatsApp is down' }).expect(401);
+      await http.put(`${API}/notice`).set(auth(admin)).send({ text: 'x' }).expect(400);
+      await http.put(`${API}/notice`).set(auth(admin)).send({ text: 'Hi there', audience: 'EVERYONE' }).expect(400);
+
+      const posted = (
+        await http
+          .put(`${API}/notice`)
+          .set(auth(admin))
+          .send({ text: '  WhatsApp is down: sign-in codes may be late.  ', audience: 'CUSTOMERS', hours: 2, push: true })
+          .expect(200)
+      ).body;
+      expect(posted.notice).toMatchObject({ text: 'WhatsApp is down: sign-in codes may be late.', level: 'WARNING', audience: 'CUSTOMERS' });
+      expect(typeof posted.pushed).toBe('number');
+      expect(new Date(posted.notice.until).getTime()).toBeGreaterThan(Date.now() + 3_500_000);
+      expect((await http.get(`${API}/notice`).expect(200)).body.notice.text).toContain('WhatsApp is down');
+
+      // Ran out: hidden without the admin doing anything.
+      await prisma.appSettings.update({ where: { id: 1 }, data: { noticeUntil: new Date(Date.now() - 1000) } });
+      expect((await http.get(`${API}/notice`).expect(200)).body.notice).toBeNull();
+
+      await http.put(`${API}/notice`).set(auth(admin)).send({ text: 'Back to normal soon', level: 'INFO' }).expect(200);
+      expect((await http.get(`${API}/notice`).expect(200)).body.notice).toMatchObject({ level: 'INFO', audience: 'ALL', until: null });
+      await http.delete(`${API}/notice`).set(auth(customer)).expect(403);
+      await http.delete(`${API}/notice`).set(auth(admin)).expect(200);
+      expect((await http.get(`${API}/notice`).expect(200)).body.notice).toBeNull();
+    });
+
     it('admin sets the max radius (default 100 km) and areas must respect it', async () => {
       await http.get(`${API}/settings`).set(auth(customer)).expect(403);
       const s = (await http.get(`${API}/settings`).set(auth(admin)).expect(200)).body.settings;
