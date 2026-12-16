@@ -11,6 +11,11 @@ type CartWithItems = Prisma.CartGetPayload<{ include: typeof cartInclude }>;
 export class CartService {
   constructor(private readonly prisma: PrismaService) {}
 
+  /** The cart changed: the reminder push waits for the new delay again. */
+  private touched(cartId: string) {
+    return this.prisma.cart.update({ where: { id: cartId }, data: { remindedAt: null } });
+  }
+
   private async cartFor(userId: string): Promise<CartWithItems> {
     return this.prisma.cart.upsert({
       where: { userId },
@@ -67,6 +72,7 @@ export class CartService {
       create: { cartId: cart.id, productId, qty },
       update: { qty: { increment: qty } },
     });
+    await this.touched(cart.id);
     return this.get(userId);
   }
 
@@ -79,6 +85,7 @@ export class CartService {
       create: { cartId: cart.id, productId, qty },
       update: { qty },
     });
+    await this.touched(cart.id);
     return this.get(userId);
   }
 

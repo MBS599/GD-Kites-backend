@@ -45,6 +45,8 @@ import { GeoService } from './geo/geo.service';
 import { SmsController } from './sms/sms.controller';
 import { SmsService } from './sms/sms.service';
 import { OtpGenerator } from './sms/otp';
+import { MarketingController } from './sms/marketing.controller';
+import { PromoPushService } from './sms/promo-push.service';
 import { PushService } from './sms/push.service';
 import { WhatsAppAdminService } from './sms/whatsapp-admin.service';
 import {
@@ -62,8 +64,8 @@ export class RealtimeModule {}
 /** Customer/driver/admin messaging: WhatsApp or SMS gateways, push notifications, OTP codes. */
 @Global()
 @Module({
-  controllers: [SmsController, NotificationsController, WhatsAppSetupController, WhatsAppWebhookController, WhatsAppWebController],
-  providers: [SmsService, OtpGenerator, PushService, WhatsAppAdminService, WhatsAppWebSession],
+  controllers: [SmsController, NotificationsController, MarketingController, WhatsAppSetupController, WhatsAppWebhookController, WhatsAppWebController],
+  providers: [SmsService, OtpGenerator, PushService, PromoPushService, WhatsAppAdminService, WhatsAppWebSession],
   exports: [SmsService, OtpGenerator, PushService],
 })
 export class SmsModule {}

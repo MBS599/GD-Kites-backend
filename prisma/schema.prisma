@@ -169,6 +169,19 @@ model AppSettings {
   dailySummaryHour      Int          @default(22)
   /// IST date (YYYY-MM-DD) of the last summary sent, so a restart never sends it twice.
   dailySummarySentOn    String?
+  /// Reminder pushes to customers ("shop for kites") 3 times a day; false = off.
+  promoPushEnabled      Boolean      @default(true)
+  /// Last reminder slot sent ("YYYY-MM-DD#hour", IST), so a restart never sends one twice.
+  promoPushSentSlot     String?
+  /// Cart reminder push: sent once, this many hours after the cart was last changed; false = off.
+  cartReminderEnabled   Boolean      @default(true)
+  cartReminderHours     Int          @default(2)
+  /// Festival countdown (e.g. Makar Sankranti): banner on the customer home screen and the evening
+  /// reminder push, from festivalDays days before festivalDate (IST YYYY-MM-DD) to the day itself.
+  festivalName          String?
+  festivalDate          String?
+  festivalText          String?
+  festivalDays          Int          @default(10)
   /// "Buy at the shop" in the customer app: allowed within this many metres of the shop (the hub).
   shopRadiusM           Int          @default(100)
   /// Google review link (Google Business Profile). Set = customers are asked once, after their
@@ -390,6 +403,8 @@ model Cart {
   userId    String     @unique
   user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
   updatedAt DateTime   @updatedAt
+  /// Cart reminder push sent for the cart as it was (cleared when the cart changes).
+  remindedAt DateTime?
   items     CartItem[]
 }
 
