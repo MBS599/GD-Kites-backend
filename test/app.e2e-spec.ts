@@ -2809,6 +2809,10 @@ describe('GD Kite Center API (e2e)', () => {
       await app.get(PhoneOtpService).request('9300000106');
       const res = (await http.post(`${API}/auth/otp/verify`).send({ phone: '9300000106', code: '123456', idToken: 'google:email.first@example.com' }).expect(200)).body;
       expect(res.user).toMatchObject({ id: g.id, name: 'Email First', phone: '+91 93000 00106', phoneVerified: true });
+      // A code that ran out (slow Google step) says so, so the app can ask for a new one.
+      await prisma.otpChallenge.updateMany({ where: { phone: '919300000106' }, data: { consumedAt: null, expiresAt: new Date(0) } });
+      const late = (await http.post(`${API}/auth/otp/verify`).send({ phone: '9300000106', code: '123456' }).expect(400)).body;
+      expect(late.error.code).toBe('otp_expired');
     });
 
     it('staff accounts are never merged', async () => {

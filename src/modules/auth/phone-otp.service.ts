@@ -300,7 +300,10 @@ export class PhoneOtpService {
       where: { phone, consumedAt: null, expiresAt: { gt: new Date() } },
       orderBy: { createdAt: 'desc' },
     });
-    if (!challenge) throw new BadRequestException('This code has expired. Please request a new one.');
+    if (!challenge) {
+      // `otp_expired`: the app goes back to the code step (e.g. after a slow Google step).
+      throw new BadRequestException({ message: 'This code has expired. Please request a new one.', code: 'otp_expired' });
+    }
     if (challenge.attempts >= LOGIN_OTP.maxAttempts) {
       throw tooMany('Too many wrong attempts. Please request a new code.');
     }
