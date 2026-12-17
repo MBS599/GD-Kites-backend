@@ -1,6 +1,5 @@
-import { ConflictException, ForbiddenException, Injectable, UnauthorizedException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, UnauthorizedException, UnprocessableEntityException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
-import type { Role } from '@prisma/client';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { AccessPayload } from '../../common/auth.guards';
 import { userOut, type UserWithDriver } from '../../common/serializers';
@@ -8,6 +7,7 @@ import { AppConfig } from '../../config/app-config.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { mergeAccounts, type KeepName } from '../users/account-ops';
 import { GoogleVerifier, type GoogleIdentity } from './google-verifier.service';
+import { PhoneOtpService } from './phone-otp.service';
 
 const sha256 = (v: string) => createHash('sha256').update(v).digest('hex');
 
@@ -18,11 +18,12 @@ export class AuthService {
     private readonly jwt: JwtService,
     private readonly config: AppConfig,
     private readonly google: GoogleVerifier,
+    private readonly phoneOtp: PhoneOtpService,
   ) {}
 
-  async signInWithGoogle(idToken: string, userAgent?: string) {
+  async signInWithGoogle(idToken: string, userAgent?: string, phone?: string, code?: string) {
     const identity = await this.google.verify(idToken);
-    const user = await this.upsertFromGoogle(identity);
+    const user = await this.upsertFromGoogle(identity, phone, code);
     return this.issueSession(user, randomUUID(), userAgent);
   }
 
@@ -134,16 +135,12 @@ export class AuthService {
     });
   }
 
-  private async upsertFromGoogle(identity: GoogleIdentity): Promise<UserWithDriver> {
+  private async upsertFromGoogle(identity: GoogleIdentity, phone?: string, code?: string): Promise<UserWithDriver> {
     const existing = await this.prisma.user.findUnique({
       where: { email: identity.email },
       include: { driverProfile: true },
     });
-    if (existing?.emailUnverified) {
-      // Someone typed this address into a mobile-number account without proving it.
-      // The Google account's owner gets their own account; the unproven address is dropped.
-      await this.prisma.user.update({ where: { id: existing.id }, data: { email: null, emailUnverified: false } });
-    } else if (existing) {
+    if (existing && !existing.emailUnverified) {
       if (!existing.isActive) throw new ForbiddenException('This account has been deactivated.');
       if (existing.googleSub && existing.googleSub !== identity.sub) {
         throw new UnauthorizedException('This email is linked to a different Google account.');
@@ -155,18 +152,23 @@ export class AuthService {
       });
     }
     // Public sign-up never grants elevated roles.
-    const role: Role = this.config.get('BOOTSTRAP_ADMIN_EMAILS').includes(identity.email) ? 'ADMIN' : 'CUSTOMER';
-    return this.prisma.user.create({
-      data: {
-        email: identity.email,
-        name: identity.name,
-        photoUrl: identity.photoUrl,
-        googleSub: identity.sub,
-        role,
-        ...(role === 'CUSTOMER' ? { cart: { create: {} } } : {}),
-      },
-      include: { driverProfile: true },
-    });
+    if (this.config.get('BOOTSTRAP_ADMIN_EMAILS').includes(identity.email)) {
+      if (existing) await this.prisma.user.update({ where: { id: existing.id }, data: { email: null, emailUnverified: false } });
+      return this.prisma.user.create({
+        data: { email: identity.email, name: identity.name, photoUrl: identity.photoUrl, googleSub: identity.sub, role: 'ADMIN' },
+        include: { driverProfile: true },
+      });
+    }
+    // New customer: nothing is created until the mobile number is confirmed too, so the same
+    // person can't end up with one account for Google and another for their number.
+    if (!phone || !code) {
+      throw new UnprocessableEntityException({
+        message: 'Add your mobile number to finish creating your account.',
+        code: 'phone_required',
+        details: { name: identity.name, email: identity.email },
+      });
+    }
+    return this.phoneOtp.completeGoogleSignUp(phone, code, identity);
   }
 
   /** New session (fresh refresh-token family) for a user verified another way, e.g. SMS code. */

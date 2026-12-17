@@ -17,6 +17,7 @@ import { hashOtp, OtpGenerator, sameHash } from '../sms/otp';
 import { normalizeIndianMobile, SmsService } from '../sms/sms.service';
 import { maskNumber } from '../sms/whatsapp-web.session';
 import { mergeAccounts, type KeepName } from '../users/account-ops';
+import { GoogleVerifier, type GoogleIdentity } from './google-verifier.service';
 
 export const LOGIN_OTP = {
   digits: 6,
@@ -49,6 +50,7 @@ export class PhoneOtpService {
     private readonly sms: SmsService,
     private readonly otp: OtpGenerator,
     private readonly config: AppConfig,
+    private readonly google: GoogleVerifier,
   ) {}
 
   /** Off in production unless a real SMS gateway is configured (codes would only reach the server log). */
@@ -132,7 +134,7 @@ export class PhoneOtpService {
    * Checks the code and returns the account to sign in. A wrong code counts
    * against the attempt limit; a correct one can be used once.
    */
-  async verify(raw: string, code: string, name?: string): Promise<UserWithDriver> {
+  async verify(raw: string, code: string, name?: string, idToken?: string): Promise<UserWithDriver> {
     const phone = this.phone(raw);
     const challenge = await this.check(phone, code);
 
@@ -143,6 +145,17 @@ export class PhoneOtpService {
     if (existing) {
       if (existing.role === 'ADMIN') throw new ForbiddenException('Admin accounts sign in with Google.');
       if (!existing.isActive) throw new ForbiddenException('This account has been deactivated.');
+    } else if (phone !== this.reviewPhone) {
+      // New number: the account needs a proven email too, so nothing is created until the
+      // customer also signs in with Google. The code stays valid for that request.
+      if (!idToken) {
+        throw new UnprocessableEntityException({
+          message: 'Continue with Google to add your email and finish creating your account.',
+          code: 'email_required',
+        });
+      }
+      const identity = await this.google.verify(idToken);
+      return this.join(phone, challenge.id, identity);
     } else if (!name?.trim()) {
       // Code stays valid: the app asks for a name and sends it again.
       throw new UnprocessableEntityException({ message: 'Tell us your name to create your account.', code: 'name_required' });
@@ -213,6 +226,71 @@ export class PhoneOtpService {
       where: { id: userId },
       data: { phone: display(phone), phoneVerified: phone },
       include: { driverProfile: true },
+    });
+  }
+
+  /** Last step of a Google sign-up: the mobile number is confirmed with [code]. */
+  async completeGoogleSignUp(raw: string, code: string, identity: GoogleIdentity): Promise<UserWithDriver> {
+    const phone = this.phone(raw);
+    const challenge = await this.check(phone, code);
+    return this.join(phone, challenge.id, identity);
+  }
+
+  /**
+   * Sign-up with both a confirmed mobile number and a Google-proven email. A new account is
+   * created only now, with both. If either already has an account, the other is added to it
+   * (same person, one account); if they belong to two different accounts nothing changes.
+   */
+  private async join(phone: string, challengeId: string, identity: GoogleIdentity): Promise<UserWithDriver> {
+    const phoneOwnerId = await phoneOwner(this.prisma, phone);
+    const byPhone = phoneOwnerId ? await this.prisma.user.findUniqueOrThrow({ where: { id: phoneOwnerId } }) : null;
+    const byEmail = await this.prisma.user.findFirst({
+      where: { OR: [{ email: identity.email, emailUnverified: false }, { googleSub: identity.sub }] },
+    });
+    if (byPhone && byEmail && byPhone.id !== byEmail.id) {
+      throw new ConflictException({
+        message: 'This number and this Google account are on two different GD Kites accounts. Sign in with one, then add the other from your profile to merge them.',
+        code: 'accounts_split',
+      });
+    }
+    const owner = byPhone ?? byEmail;
+    if (owner) {
+      if (owner.role === 'ADMIN') throw new ForbiddenException('Admin accounts sign in with Google.');
+      if (!owner.isActive) throw new ForbiddenException('This account has been deactivated.');
+      const otherGoogle = owner.googleSub && owner.googleSub !== identity.sub;
+      const otherEmail = owner.email && !owner.emailUnverified && owner.email !== identity.email;
+      if (otherGoogle || otherEmail) {
+        throw new ConflictException({
+          message: 'This number already has a GD Kites account with a different email. Sign in with this mobile number instead.',
+          code: 'phone_taken',
+        });
+      }
+      if (owner.phoneVerified && owner.phoneVerified !== phone) {
+        throw new ConflictException({
+          message: 'This Google account already has a GD Kites account with a different mobile number. Sign in with Google instead.',
+          code: 'email_taken',
+        });
+      }
+    }
+    await this.consume(challengeId);
+    return this.prisma.$transaction(async (tx) => {
+      // An address typed (not proven) on some other account gives way to its Google owner.
+      await tx.user.updateMany({
+        where: { email: identity.email, emailUnverified: true, ...(owner ? { id: { not: owner.id } } : {}) },
+        data: { email: null, emailUnverified: false },
+      });
+      const proven = { email: identity.email, emailUnverified: false, googleSub: identity.sub, phone: display(phone), phoneVerified: phone };
+      if (owner) {
+        return tx.user.update({
+          where: { id: owner.id },
+          data: { ...proven, photoUrl: owner.photoUrl ?? identity.photoUrl },
+          include: { driverProfile: true },
+        });
+      }
+      return tx.user.create({
+        data: { ...proven, name: identity.name.trim().slice(0, 80) || 'Customer', photoUrl: identity.photoUrl, role: 'CUSTOMER', cart: { create: {} } },
+        include: { driverProfile: true },
+      });
     });
   }
 

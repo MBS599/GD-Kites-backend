@@ -24,14 +24,18 @@ export class AuthController {
     private readonly tokens: AccessTokenVerifier,
   ) {}
 
-  /** Exchange a Google ID token for an access + refresh token pair. */
+  /**
+   * Exchange a Google ID token for an access + refresh token pair. A Google account with no
+   * GD Kites account yet must also send `phone` + `code` (422 `phone_required` otherwise):
+   * the account is only created once every sign-up step is done.
+   */
   @Public()
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @Post('google')
   @HttpCode(200)
   @ApiOkResponse({ type: AuthSessionDto })
   async google(@Body() dto: GoogleSignInDto, @Headers('user-agent') ua?: string) {
-    return strip(await this.auth.signInWithGoogle(dto.idToken, ua));
+    return strip(await this.auth.signInWithGoogle(dto.idToken, ua, dto.phone, dto.code));
   }
 
   /**
@@ -59,8 +63,8 @@ export class AuthController {
   }
 
   /**
-   * Exchange the SMS code for a session. New numbers become customer accounts
-   * (send `name`; without it the API answers 422 `name_required` and the code stays valid).
+   * Exchange the SMS code for a session. New numbers become customer accounts once the
+   * email is proven too (send `idToken`; without it 422 `email_required`, code stays valid).
    */
   @Public()
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
@@ -68,7 +72,7 @@ export class AuthController {
   @HttpCode(200)
   @ApiOkResponse({ type: AuthSessionDto })
   async otpVerify(@Body() dto: OtpVerifyDto, @Headers('user-agent') ua?: string) {
-    const user = await this.phoneOtp.verify(dto.phone, dto.code, dto.name);
+    const user = await this.phoneOtp.verify(dto.phone, dto.code, dto.name, dto.idToken);
     return strip(await this.auth.startSession(user, ua));
   }
 

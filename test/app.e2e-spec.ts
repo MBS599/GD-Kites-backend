@@ -41,6 +41,13 @@ describe('GD Kite Center API (e2e)', () => {
     return session;
   };
   const auth = (s: Session) => ({ Authorization: `Bearer ${s.accessToken}` });
+  /** Google sign-up's last step: confirm a mobile number (stub code 123456). */
+  const googleSignUp = async (idToken: string, phone: string, status = 200) => {
+    const n = phone.replace(/\D/g, '').slice(-10);
+    await prisma.otpChallenge.deleteMany({ where: { phone: `91${n}` } });
+    await app.get(PhoneOtpService).request(n); // in-process: the HTTP request limit is per minute
+    return http.post(`${API}/auth/google`).send({ idToken, phone: n, code: '123456' }).expect(status);
+  };
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
@@ -103,8 +110,14 @@ describe('GD Kite Center API (e2e)', () => {
     });
 
     it('Google sign-in creates a CUSTOMER — never an elevated role', async () => {
-      const res = await http.post(`${API}/auth/google`).send({ idToken: 'valid-google-token-new-user' }).expect(200);
-      expect(res.body.user.role).toBe('customer');
+      // No account until the mobile number is confirmed too.
+      const ask = await http.post(`${API}/auth/google`).send({ idToken: 'valid-google-token-new-user' }).expect(422);
+      expect(ask.body.error).toMatchObject({ code: 'phone_required', details: { name: 'New Shop', email: 'new.shop@example.com' } });
+      expect(await prisma.user.count({ where: { email: 'new.shop@example.com' } })).toBe(0);
+      const res = await googleSignUp('valid-google-token-new-user', '9300000101');
+      expect(res.body.user).toMatchObject({ role: 'customer', email: 'new.shop@example.com', phone: '+91 93000 00101', phoneVerified: true });
+      // Next time Google alone signs in.
+      expect((await http.post(`${API}/auth/google`).send({ idToken: 'valid-google-token-new-user' }).expect(200)).body.user.id).toBe(res.body.user.id);
       expect(res.body.refreshToken).toBeTruthy();
       await http.post(`${API}/auth/google`).send({ idToken: 'forged-token-xyz' }).expect(401);
     });
@@ -129,10 +142,12 @@ describe('GD Kite Center API (e2e)', () => {
 
       const wrong = await http.post(`${API}/auth/otp/verify`).send({ phone, code: '000000' }).expect(400);
       expect(wrong.body.error.message).toContain('4 attempts left');
-      const needName = await http.post(`${API}/auth/otp/verify`).send({ phone, code: '123456' }).expect(422);
-      expect(needName.body.error.code).toBe('name_required');
-      const s = (await http.post(`${API}/auth/otp/verify`).send({ phone: '9123456789', code: '123456', name: 'Sai Kites' }).expect(200)).body;
-      expect(s.user).toMatchObject({ role: 'customer', name: 'Sai Kites', phone: '+91 91234 56789', email: null });
+      // A new number needs a proven email too: nothing is created until Google is added.
+      const needEmail = await http.post(`${API}/auth/otp/verify`).send({ phone, code: '123456', name: 'Sai Kites' }).expect(422);
+      expect(needEmail.body.error.code).toBe('email_required');
+      expect(await prisma.user.count({ where: { phoneVerified: '919123456789' } })).toBe(0);
+      const s = (await http.post(`${API}/auth/otp/verify`).send({ phone: '9123456789', code: '123456', idToken: 'google:sai.otp@example.com' }).expect(200)).body;
+      expect(s.user).toMatchObject({ role: 'customer', name: 'Google Owner', phone: '+91 91234 56789', email: 'sai.otp@example.com' });
       expect(s.refreshToken).toBeTruthy();
       // Single use.
       await http.post(`${API}/auth/otp/verify`).send({ phone, code: '123456', name: 'X Y' }).expect(400);
@@ -140,8 +155,6 @@ describe('GD Kite Center API (e2e)', () => {
       const logged = await prisma.smsMessage.findFirstOrThrow({ where: { event: 'loginOtp', to: '919123456789' } });
       expect(logged.body).not.toContain('123456');
       expect(logged.body).toContain('••••');
-      // Their number is their sign-in: they can't drop it from the profile.
-      await http.patch(`${API}/users/me`).set({ Authorization: `Bearer ${s.accessToken}` }).send({ phone: '9876543210' }).expect(409);
     });
 
     it('mobile OTP signs drivers into their account; admins must use Google', async () => {
@@ -161,9 +174,11 @@ describe('GD Kite Center API (e2e)', () => {
     });
 
     it('Google customers add a mobile number, confirmed by code', async () => {
-      // Google doesn't share a phone number; the new customer from the Google test has none.
-      const user = await prisma.user.findUniqueOrThrow({ where: { email: 'new.shop@example.com' }, include: { driverProfile: true } });
-      expect(user.phone).toBeNull();
+      // Accounts from before sign-up asked for both may have no number yet.
+      const user = await prisma.user.create({
+        data: { name: 'Old Google Shop', email: 'old.google@example.com', googleSub: 'google-sub-old.google@example.com', role: 'CUSTOMER', cart: { create: {} } },
+        include: { driverProfile: true },
+      });
       const { refreshTokenId: _, ...s } = await app.get(AuthService).startSession(user);
       const otp = app.get(PhoneOtpService); // in-process: the HTTP request limit is used up above
       await prisma.otpChallenge.deleteMany({});
@@ -205,7 +220,7 @@ describe('GD Kite Center API (e2e)', () => {
 
       // The real owner of that Gmail signs in with Google: they get their own account,
       // not Sai's; the unproven address comes off Sai's account.
-      const owner = (await http.post(`${API}/auth/google`).send({ idToken: 'google:sai.kites@example.com' }).expect(200)).body.user;
+      const owner = (await googleSignUp('google:sai.kites@example.com', '9300000102')).body.user;
       expect(owner.id).not.toBe(sai.id);
       expect(owner.email).toBe('sai.kites@example.com');
       expect((await prisma.user.findUniqueOrThrow({ where: { id: sai.id } })).email).toBeNull();
@@ -2676,7 +2691,7 @@ describe('GD Kite Center API (e2e)', () => {
       await http.post(`${API}/auth/refresh`).send({ refreshToken: s.refreshToken }).expect(401);
 
       // Signing in with the same Google account again starts a fresh customer account.
-      const again = (await http.post(`${API}/auth/google`).send({ idToken: 'valid-google-token-new-user' }).expect(200)).body;
+      const again = (await googleSignUp('valid-google-token-new-user', '9300000103')).body;
       expect(again.user.id).not.toBe(s.user.id);
       expect(again.user.role).toBe('customer');
     });
@@ -2772,6 +2787,30 @@ describe('GD Kite Center API (e2e)', () => {
       expect(viaGoogle.user.id).toBe(p.id);
     });
 
+    it('Google sign-up with a number that already has an account adds Google to it (no duplicate)', async () => {
+      const m = await prisma.user.create({
+        data: { name: 'Number First', phone: '+91 93000 00105', phoneVerified: '919300000105', role: 'CUSTOMER', cart: { create: {} } },
+      });
+      const before = await prisma.user.count();
+      const res = (await googleSignUp('google:number.first@example.com', '9300000105')).body;
+      expect(res.user).toMatchObject({ id: m.id, name: 'Number First', email: 'number.first@example.com' });
+      expect(await prisma.user.count()).toBe(before);
+      // A number whose account proved a different Google email is not taken over.
+      const other = (await googleSignUp('google:someone.new@example.com', '9300000105', 409)).body;
+      expect(other.error.code).toBe('phone_taken');
+      expect(await prisma.user.count({ where: { email: 'someone.new@example.com' } })).toBe(0);
+    });
+
+    it('mobile sign-up with a Google account that already has an account adds the number to it', async () => {
+      const g = await prisma.user.create({
+        data: { name: 'Email First', email: 'email.first@example.com', googleSub: 'google-sub-email.first@example.com', role: 'CUSTOMER', cart: { create: {} } },
+      });
+      await prisma.otpChallenge.deleteMany({ where: { phone: '919300000106' } });
+      await app.get(PhoneOtpService).request('9300000106');
+      const res = (await http.post(`${API}/auth/otp/verify`).send({ phone: '9300000106', code: '123456', idToken: 'google:email.first@example.com' }).expect(200)).body;
+      expect(res.user).toMatchObject({ id: g.id, name: 'Email First', phone: '+91 93000 00106', phoneVerified: true });
+    });
+
     it('staff accounts are never merged', async () => {
       const g = await prisma.user.create({
         data: { name: 'G Staff Test', email: 'merge.g3@example.com', googleSub: 'google-sub-merge.g3@example.com', role: 'CUSTOMER', cart: { create: {} } },
@@ -2796,7 +2835,10 @@ describe('GD Kite Center API (e2e)', () => {
       expect(await prisma.user.findUniqueOrThrow({ where: { id: u.id } })).toMatchObject({ name: 'Deleted user', email: null, googleSub: null, isActive: false });
       await http.get(`${API}/auth/me`).set(auth(us)).expect(401);
       await http.delete(`${API}/admin/users/${u.id}`).set(auth(admin)).expect(404); // already deleted
-      const fresh = (await http.post(`${API}/auth/google`).send({ idToken: 'google:merge.del@example.com' }).expect(200)).body;
+      // In-process: this block already used up the per-minute limit on Google sign-in.
+      await prisma.otpChallenge.deleteMany({ where: { phone: '919300000104' } });
+      await app.get(PhoneOtpService).request('9300000104');
+      const fresh = await app.get(AuthService).signInWithGoogle('google:merge.del@example.com', undefined, '9300000104', '123456');
       expect(fresh.user.id).not.toBe(u.id);
     });
   });

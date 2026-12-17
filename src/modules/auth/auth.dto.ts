@@ -1,13 +1,29 @@
 import { IsIn, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
 
-export class GoogleSignInDto {
+export class GoogleTokenDto {
   /** Google ID token from the mobile Google Sign-In SDK. */
   @IsString()
   @MinLength(10)
   idToken: string;
 }
 
-export class GoogleLinkDto extends GoogleSignInDto {
+export class GoogleSignInDto extends GoogleTokenDto {
+  /**
+   * New Google accounts only: the mobile number and its code from `otp/request`. Without
+   * them a new account is not created (422 `phone_required`); the account is created once
+   * the number is confirmed, or Google is added to the account that already has that number.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  phone?: string;
+
+  @IsOptional()
+  @Matches(/^\d{6}$/, { message: 'Enter the 6-digit code.' })
+  code?: string;
+}
+
+export class GoogleLinkDto extends GoogleTokenDto {
   /** The email has another account: merge it into this one, keeping this name (THIS) or the other's (OTHER). */
   @IsOptional()
   @IsIn(['THIS', 'OTHER'])
@@ -44,12 +60,21 @@ export class OtpVerifyDto extends OtpRequestDto {
   @Matches(/^\d{6}$/, { message: 'Enter the 6-digit code.' })
   code: string;
 
-  /** Required only when this number has no account yet. */
+  /** Store-review number only, when it has no account yet. */
   @IsOptional()
   @IsString()
   @MinLength(2)
   @MaxLength(80)
   name?: string;
+
+  /**
+   * New numbers: a Google ID token proving the customer's email. Without it the API answers
+   * 422 `email_required` (the code stays valid); the account is created with both.
+   */
+  @IsOptional()
+  @IsString()
+  @MinLength(10)
+  idToken?: string;
 }
 
 export class AuthUserDto {
