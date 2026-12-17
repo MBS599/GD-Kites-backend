@@ -9,13 +9,14 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { LoggedHttpException } from '../../common/http-exception.filter';
-import { phoneInUse } from '../../common/phone-unique';
+import { phoneOwner } from '../../common/phone-unique';
 import type { UserWithDriver } from '../../common/serializers';
 import { AppConfig } from '../../config/app-config.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { hashOtp, OtpGenerator, sameHash } from '../sms/otp';
 import { normalizeIndianMobile, SmsService } from '../sms/sms.service';
 import { maskNumber } from '../sms/whatsapp-web.session';
+import { mergeAccounts, type KeepName } from '../users/account-ops';
 
 export const LOGIN_OTP = {
   digits: 6,
@@ -172,7 +173,7 @@ export class PhoneOtpService {
    * Adds a confirmed mobile number to a signed-in account (e.g. after Google sign-up,
    * so order updates reach the customer on WhatsApp).
    */
-  async link(userId: string, raw: string, code: string): Promise<UserWithDriver> {
+  async link(userId: string, raw: string, code: string, merge?: KeepName): Promise<UserWithDriver> {
     const phone = this.phone(raw);
     // Whose code this is and why it failed, for the "customers without a mobile" report.
     const latest = await this.prisma.otpChallenge.findFirst({ where: { phone }, orderBy: { createdAt: 'desc' } });
@@ -180,18 +181,34 @@ export class PhoneOtpService {
       await this.prisma.otpChallenge.update({ where: { id: latest.id }, data: { userId } }).catch(() => undefined);
     }
     let challenge: Awaited<ReturnType<typeof this.check>>;
+    let otherId: string | null;
     try {
       challenge = await this.check(phone, code);
       // One account per number: verified elsewhere, or saved on another account.
-      if (await phoneInUse(this.prisma, phone, userId)) {
-        // The code stays valid: the app offers to sign in to that account with it.
-        throw new ConflictException({ message: PHONE_TAKEN_LINK, code: 'phone_taken' });
+      otherId = await phoneOwner(this.prisma, phone, userId);
+      if (otherId && !merge) {
+        // The code proves the number is theirs, so the app may show that account's name and
+        // offer to merge it into this one, or to sign in to it. The code stays valid for either.
+        const [me, other] = await Promise.all([
+          this.prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { name: true, role: true } }),
+          this.prisma.user.findUniqueOrThrow({ where: { id: otherId }, select: { name: true, role: true, isActive: true } }),
+        ]);
+        const canMerge = me.role === 'CUSTOMER' && other.role === 'CUSTOMER' && other.isActive;
+        throw new ConflictException({
+          message: canMerge ? PHONE_TAKEN_MERGE : PHONE_TAKEN_LINK,
+          code: 'phone_taken',
+          details: { canMerge, otherName: canMerge ? other.name : null },
+        });
       }
     } catch (e) {
       if (latest) await this.fail(latest.id, e instanceof Error ? e.message : String(e));
       throw e;
     }
     await this.consume(challenge.id);
+    if (otherId) {
+      // Merged: the other account's number (and orders, addresses…) now belong to this one.
+      await mergeAccounts(this.prisma, userId, otherId, merge!);
+    }
     return this.prisma.user.update({
       where: { id: userId },
       data: { phone: display(phone), phoneVerified: phone },
@@ -247,6 +264,9 @@ export class PhoneOtpService {
 }
 
 /** Shown when "Add your mobile number" finds the number on another account. */
+export const PHONE_TAKEN_MERGE =
+  'This number already has a GD Kites account. Merge it into this one, or sign in with this number instead.';
+
 export const PHONE_TAKEN_LINK =
   'This number already has a GD Kites account. Sign in with this number to use that account.';
 

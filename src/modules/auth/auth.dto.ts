@@ -1,10 +1,17 @@
-import { IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
+import { IsIn, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
 
 export class GoogleSignInDto {
   /** Google ID token from the mobile Google Sign-In SDK. */
   @IsString()
   @MinLength(10)
   idToken: string;
+}
+
+export class GoogleLinkDto extends GoogleSignInDto {
+  /** The email has another account: merge it into this one, keeping this name (THIS) or the other's (OTHER). */
+  @IsOptional()
+  @IsIn(['THIS', 'OTHER'])
+  merge?: 'THIS' | 'OTHER';
 }
 
 export class RefreshDto {
@@ -23,6 +30,14 @@ export class OtpRequestDto {
 export class PhoneLinkDto extends OtpRequestDto {
   @Matches(/^\d{6}$/, { message: 'Enter the 6-digit code.' })
   code: string;
+
+  /**
+   * The number has another account: merge it into this one, keeping this account's name
+   * (THIS) or the other's (OTHER). Without it the request fails with `phone_taken`.
+   */
+  @IsOptional()
+  @IsIn(['THIS', 'OTHER'])
+  merge?: 'THIS' | 'OTHER';
 }
 
 export class OtpVerifyDto extends OtpRequestDto {

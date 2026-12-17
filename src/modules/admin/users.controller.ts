@@ -1,9 +1,10 @@
-import { Body, Controller, Get, NotFoundException, Param, ParseUUIDPipe, Patch, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Patch, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { IsBoolean, IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
 import type { Prisma } from '@prisma/client';
 import { Roles } from '../../common/auth.decorators';
 import { PrismaService } from '../../prisma/prisma.service';
+import { closeAccount } from '../users/account-ops';
 
 export class UserListQuery {
   /** Name, shop name, mobile or email. */
@@ -101,5 +102,20 @@ export class UsersAdminController {
         : [this.prisma.refreshToken.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: new Date() } })]),
     ]);
     return { user: userOut(updated) };
+  }
+
+  /**
+   * Deletes a customer account (e.g. one made by mistake): personal data cleared so its email
+   * and mobile number can sign up again; past orders stay for reports. Not while orders are open.
+   */
+  @Delete(':id')
+  @HttpCode(204)
+  async remove(@Param('id', ParseUUIDPipe) id: string) {
+    const user = await this.prisma.user.findFirst({
+      where: { AND: [{ id, role: 'CUSTOMER' }, notDeleted] },
+      select: { id: true, role: true, phone: true, phoneVerified: true },
+    });
+    if (!user) throw new NotFoundException('Customer not found.');
+    await closeAccount(this.prisma, user);
   }
 }

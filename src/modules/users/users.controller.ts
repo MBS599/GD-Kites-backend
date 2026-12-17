@@ -2,7 +2,6 @@ import { Body, ConflictException, Controller, Delete, ForbiddenException, Get, H
 import { IsIn } from 'class-validator';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { PHONE_TAKEN, phoneInUse } from '../../common/phone-unique';
-import type { OrderStatus } from '@prisma/client';
 import { Transform } from 'class-transformer';
 import { IsEmail, IsOptional, IsString, Matches, MaxLength, MinLength, ValidateIf, IsBoolean } from 'class-validator';
 import { CurrentUser, type AuthUser } from '../../common/auth.decorators';
@@ -10,6 +9,7 @@ import { userOut } from '../../common/serializers';
 import { PHONE_MSG, PHONE_RE } from '../../common/validation';
 import { PrismaService } from '../../prisma/prisma.service';
 import { normalizeIndianMobile } from '../sms/sms.service';
+import { closeAccount } from './account-ops';
 
 export class UpdateProfileDto {
   /** Customers who signed up with a mobile number add their email (Google accounts keep Google's). */
@@ -83,7 +83,8 @@ export class UsersController {
       }
       email = dto.email.trim().toLowerCase();
       const taken = await this.prisma.user.findFirst({ where: { email, id: { not: user.id } }, select: { id: true } });
-      if (taken) throw new ConflictException('This email is already used by another account.');
+      // The app offers to merge: signing in with Google proves the email is theirs.
+      if (taken) throw new ConflictException({ message: 'This email already has a GD Kites account.', code: 'email_taken' });
     }
     const updated = await this.prisma.user.update({
       where: { id: user.id },
@@ -157,41 +158,7 @@ export class UsersController {
   @Delete('me')
   @HttpCode(204)
   async deleteMe(@CurrentUser() user: AuthUser) {
-    if (user.role !== 'CUSTOMER') {
-      throw new ForbiddenException('Driver and admin accounts are closed by GD Kite Center. Please contact support.');
-    }
-    const open = await this.prisma.order.count({ where: { customerId: user.id, status: { in: OPEN_ORDER_STATUSES } } });
-    if (open > 0) {
-      throw new ConflictException('You have orders in progress. Delete your account after they are delivered or cancelled.');
-    }
-    // Message log: everything sent for this account, plus anything to its own numbers.
-    const numbers = [user.phone, user.phoneVerified, normalizeIndianMobile(user.phone)].filter((n): n is string => !!n);
-    await this.prisma.$transaction([
-      this.prisma.smsMessage.deleteMany({ where: { OR: [{ userId: user.id }, { to: { in: numbers } }] } }),
-      this.prisma.address.deleteMany({ where: { userId: user.id } }),
-      this.prisma.cart.deleteMany({ where: { userId: user.id } }),
-      this.prisma.deviceToken.deleteMany({ where: { userId: user.id } }),
-      this.prisma.refreshToken.deleteMany({ where: { userId: user.id } }),
-      this.prisma.problemReport.deleteMany({ where: { userId: user.id } }),
-      this.prisma.errorLog.deleteMany({ where: { userId: user.id } }),
-      ...(user.phoneVerified ? [this.prisma.otpChallenge.deleteMany({ where: { phone: user.phoneVerified } })] : []),
-      this.prisma.user.update({
-        where: { id: user.id },
-        data: {
-          name: 'Deleted user',
-          email: null,
-          phone: null,
-          phoneVerified: null,
-          businessName: null,
-          photoUrl: null,
-          googleSub: null,
-          smsEnabled: false,
-          isActive: false,
-        },
-      }),
-    ]);
+    await closeAccount(this.prisma, user);
   }
 }
 
-/** Orders that still need the customer: deleting the account would strand them. */
-const OPEN_ORDER_STATUSES: OrderStatus[] = ['AWAITING_PAYMENT', 'PENDING', 'CONFIRMED', 'ASSIGNED', 'OUT_FOR_DELIVERY'];

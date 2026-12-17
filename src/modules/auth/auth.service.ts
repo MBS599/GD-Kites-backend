@@ -1,4 +1,4 @@
-import { ForbiddenException, Injectable, UnauthorizedException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import type { Role } from '@prisma/client';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -6,6 +6,7 @@ import type { AccessPayload } from '../../common/auth.guards';
 import { userOut, type UserWithDriver } from '../../common/serializers';
 import { AppConfig } from '../../config/app-config.service';
 import { PrismaService } from '../../prisma/prisma.service';
+import { mergeAccounts, type KeepName } from '../users/account-ops';
 import { GoogleVerifier, type GoogleIdentity } from './google-verifier.service';
 
 const sha256 = (v: string) => createHash('sha256').update(v).digest('hex');
@@ -23,6 +24,48 @@ export class AuthService {
     const identity = await this.google.verify(idToken);
     const user = await this.upsertFromGoogle(identity);
     return this.issueSession(user, randomUUID(), userAgent);
+  }
+
+  /**
+   * Adds Google sign-in (and its email) to the signed-in customer, e.g. a mobile-number account
+   * whose email already has a Google account. That account is merged into this one when
+   * [merge] says whose name to keep; without it the request fails with `email_taken`
+   * (Google proved the email is theirs, so the other account's name is shown).
+   */
+  async linkGoogle(userId: string, idToken: string, merge?: KeepName): Promise<UserWithDriver> {
+    const identity = await this.google.verify(idToken);
+    const me = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    if (me.role !== 'CUSTOMER') throw new ForbiddenException('Staff accounts are managed by an admin.');
+    if (me.googleSub && me.googleSub !== identity.sub) {
+      throw new ConflictException('This account is already linked to a different Google account.');
+    }
+    const other = await this.prisma.user.findFirst({
+      where: { id: { not: me.id }, OR: [{ email: identity.email }, { googleSub: identity.sub }] },
+      select: { id: true, name: true, role: true, isActive: true },
+    });
+    if (other) {
+      const canMerge = other.role === 'CUSTOMER' && other.isActive;
+      if (!merge || !canMerge) {
+        throw new ConflictException({
+          message: canMerge
+            ? 'This email already has a GD Kites account. Merge it into this one?'
+            : 'This email is used by another GD Kites account. Please contact GD Kite Center.',
+          code: 'email_taken',
+          details: { canMerge, otherName: canMerge ? other.name : null },
+        });
+      }
+      await mergeAccounts(this.prisma, me.id, other.id, merge);
+    }
+    return this.prisma.user.update({
+      where: { id: me.id },
+      data: {
+        email: identity.email,
+        emailUnverified: false,
+        googleSub: identity.sub,
+        photoUrl: me.photoUrl ?? identity.photoUrl,
+      },
+      include: { driverProfile: true },
+    });
   }
 
   /**

@@ -6,7 +6,7 @@ import { AccessTokenVerifier } from '../../common/auth.guards';
 import { userOut } from '../../common/serializers';
 import { AppConfig } from '../../config/app-config.service';
 import { SettingsService } from '../settings/settings.controller';
-import { AuthSessionDto, GoogleSignInDto, OtpRequestDto, OtpVerifyDto, PhoneLinkDto, RefreshDto } from './auth.dto';
+import { AuthSessionDto, GoogleLinkDto, GoogleSignInDto, OtpRequestDto, OtpVerifyDto, PhoneLinkDto, RefreshDto } from './auth.dto';
 import { PhoneOtpService } from './phone-otp.service';
 import { AuthService } from './auth.service';
 
@@ -32,6 +32,18 @@ export class AuthController {
   @ApiOkResponse({ type: AuthSessionDto })
   async google(@Body() dto: GoogleSignInDto, @Headers('user-agent') ua?: string) {
     return strip(await this.auth.signInWithGoogle(dto.idToken, ua));
+  }
+
+  /**
+   * Adds Google sign-in to the signed-in customer (proves their email). If that email has
+   * another account it fails with `email_taken`, or merges it when `merge` is given.
+   */
+  @ApiBearerAuth()
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Post('google/link')
+  @HttpCode(200)
+  async googleLink(@CurrentUser() user: AuthUser, @Body() dto: GoogleLinkDto) {
+    return { user: userOut(await this.auth.linkGoogle(user.id, dto.idToken, dto.merge)) };
   }
 
   /** Send a 6-digit sign-in code by SMS. Rate-limited per number and per IP. */
@@ -69,7 +81,7 @@ export class AuthController {
   @Post('phone/verify')
   @HttpCode(200)
   async phoneVerify(@CurrentUser() user: AuthUser, @Body() dto: PhoneLinkDto) {
-    return { user: userOut(await this.phoneOtp.link(user.id, dto.phone, dto.code)) };
+    return { user: userOut(await this.phoneOtp.link(user.id, dto.phone, dto.code, dto.merge)) };
   }
 
   /** Rotate the refresh token. The old refresh token becomes invalid. */

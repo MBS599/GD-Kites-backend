@@ -2681,4 +2681,123 @@ describe('GD Kite Center API (e2e)', () => {
       expect(again.user.role).toBe('customer');
     });
   });
+
+  describe('merging duplicate accounts', () => {
+    const session = async (id: string) => {
+      const u = await prisma.user.findUniqueOrThrow({ where: { id }, include: { driverProfile: true } });
+      const { refreshTokenId: _, ...s } = await app.get(AuthService).startSession(u);
+      return s;
+    };
+    const address = (userId: string) => ({
+      userId,
+      label: 'Shop',
+      area: 'Katraj',
+      line: 'Main road',
+      city: 'Pune',
+      pincode: '411046',
+      lat: 18.45,
+      lng: 73.86,
+      distanceKm: 3,
+      isDefault: true,
+    });
+
+    it('Google account adding a number that has its own account: merge it, keeping either name', async () => {
+      const product = await prisma.product.findFirstOrThrow({ where: { isActive: true } });
+      const g = await prisma.user.create({
+        data: { name: 'Google Name', email: 'merge.g1@example.com', googleSub: 'google-sub-merge.g1@example.com', role: 'CUSTOMER', cart: { create: {} } },
+      });
+      const p = await prisma.user.create({
+        data: {
+          name: 'Phone Name',
+          phone: '+91 97000 00001',
+          phoneVerified: '919700000001',
+          role: 'CUSTOMER',
+          cart: { create: { items: { create: { productId: product.id, qty: 3 } } } },
+        },
+      });
+      await prisma.address.create({ data: address(p.id) });
+      await prisma.address.create({ data: address(g.id) });
+      const gs = await session(g.id);
+      const ps = await session(p.id);
+      const otp = app.get(PhoneOtpService);
+      await prisma.otpChallenge.deleteMany({ where: { phone: '919700000001' } });
+      await otp.request('9700000001');
+
+      // The code proves the number: the app sees the other account's name and can merge.
+      const taken = (await http.post(`${API}/auth/phone/verify`).set(auth(gs)).send({ phone: '9700000001', code: '123456' }).expect(409)).body;
+      expect(taken.error).toMatchObject({ code: 'phone_taken', details: { canMerge: true, otherName: 'Phone Name' } });
+      await http.post(`${API}/auth/phone/verify`).set(auth(gs)).send({ phone: '9700000001', code: '123456', merge: 'BOTH' }).expect(400);
+
+      const merged = (await http.post(`${API}/auth/phone/verify`).set(auth(gs)).send({ phone: '9700000001', code: '123456', merge: 'OTHER' }).expect(200)).body.user;
+      expect(merged).toMatchObject({ id: g.id, name: 'Phone Name', email: 'merge.g1@example.com', phone: '+91 97000 00001', phoneVerified: true });
+      // Everything moved; one default address; the other account is closed and signed out.
+      const addrs = await prisma.address.findMany({ where: { userId: g.id } });
+      expect(addrs).toHaveLength(2);
+      expect(addrs.filter((a) => a.isDefault)).toHaveLength(1);
+      const cart = await prisma.cart.findUniqueOrThrow({ where: { userId: g.id }, include: { items: true } });
+      expect(cart.items).toEqual([expect.objectContaining({ productId: product.id, qty: 3 })]);
+      expect(await prisma.user.findUniqueOrThrow({ where: { id: p.id } })).toMatchObject({ isActive: false, phoneVerified: null, phone: null });
+      await http.get(`${API}/auth/me`).set(auth(ps)).expect(401);
+      // Signing in with that number now opens the merged account.
+      await prisma.otpChallenge.deleteMany({ where: { phone: '919700000001' } });
+      await otp.request('9700000001');
+      const again = await otp.verify('9700000001', '123456');
+      expect(again.id).toBe(g.id);
+    });
+
+    it('number account adding an email that has a Google account: confirm with Google, then merge', async () => {
+      const g = await prisma.user.create({
+        data: { name: 'Gmail Shop', email: 'merge.g2@example.com', googleSub: 'google-sub-merge.g2@example.com', role: 'CUSTOMER', cart: { create: {} } },
+      });
+      const p = await prisma.user.create({
+        data: { name: 'Mobile Shop', phone: '+91 97000 00002', phoneVerified: '919700000002', role: 'CUSTOMER', cart: { create: {} } },
+      });
+      const ps = await session(p.id);
+      const typed = (await http.patch(`${API}/users/me`).set(auth(ps)).send({ email: 'merge.g2@example.com' }).expect(409)).body;
+      expect(typed.error.code).toBe('email_taken');
+      expect(typed.error.details).toBeUndefined(); // no name before Google proves the email
+
+      // A Google account with no other GD Kites account is simply linked.
+      const linked = (await http.post(`${API}/auth/google/link`).set(auth(ps)).send({ idToken: 'google:someone.else@example.com' }).expect(200)).body.user;
+      expect(linked.email).toBe('someone.else@example.com');
+      await prisma.user.update({ where: { id: p.id }, data: { email: null, googleSub: null } });
+
+      const ask = (await http.post(`${API}/auth/google/link`).set(auth(ps)).send({ idToken: 'google:merge.g2@example.com' }).expect(409)).body;
+      expect(ask.error).toMatchObject({ code: 'email_taken', details: { canMerge: true, otherName: 'Gmail Shop' } });
+      const merged = (await http.post(`${API}/auth/google/link`).set(auth(ps)).send({ idToken: 'google:merge.g2@example.com', merge: 'THIS' }).expect(200)).body.user;
+      expect(merged).toMatchObject({ id: p.id, name: 'Mobile Shop', email: 'merge.g2@example.com', phoneVerified: true });
+      expect((await prisma.user.findUniqueOrThrow({ where: { id: g.id } })).isActive).toBe(false);
+      // Google sign-in now opens the merged account.
+      const viaGoogle = (await http.post(`${API}/auth/google`).send({ idToken: 'google:merge.g2@example.com' }).expect(200)).body;
+      expect(viaGoogle.user.id).toBe(p.id);
+    });
+
+    it('staff accounts are never merged', async () => {
+      const g = await prisma.user.create({
+        data: { name: 'G Staff Test', email: 'merge.g3@example.com', googleSub: 'google-sub-merge.g3@example.com', role: 'CUSTOMER', cart: { create: {} } },
+      });
+      const gs = await session(g.id);
+      const otp = app.get(PhoneOtpService);
+      await prisma.otpChallenge.deleteMany({ where: { phone: '919822011122' } });
+      await otp.request('9822011122'); // Rahul, a driver
+      const res = (await http.post(`${API}/auth/phone/verify`).set(auth(gs)).send({ phone: '9822011122', code: '123456' }).expect(409)).body;
+      expect(res.error.details).toEqual({ canMerge: false, otherName: null });
+      await http.post(`${API}/auth/phone/verify`).set(auth(gs)).send({ phone: '9822011122', code: '123456', merge: 'THIS' }).expect(403);
+    });
+
+    it('admin deletes a customer account; its email can sign up again', async () => {
+      const u = await prisma.user.create({
+        data: { name: 'Mistake Account', email: 'merge.del@example.com', googleSub: 'google-sub-merge.del@example.com', role: 'CUSTOMER', cart: { create: {} } },
+      });
+      const us = await session(u.id);
+      await http.delete(`${API}/admin/users/${u.id}`).set(auth(customer)).expect(403);
+      await http.delete(`${API}/admin/users/${driver.user.id}`).set(auth(admin)).expect(404);
+      await http.delete(`${API}/admin/users/${u.id}`).set(auth(admin)).expect(204);
+      expect(await prisma.user.findUniqueOrThrow({ where: { id: u.id } })).toMatchObject({ name: 'Deleted user', email: null, googleSub: null, isActive: false });
+      await http.get(`${API}/auth/me`).set(auth(us)).expect(401);
+      await http.delete(`${API}/admin/users/${u.id}`).set(auth(admin)).expect(404); // already deleted
+      const fresh = (await http.post(`${API}/auth/google`).send({ idToken: 'google:merge.del@example.com' }).expect(200)).body;
+      expect(fresh.user.id).not.toBe(u.id);
+    });
+  });
 });
