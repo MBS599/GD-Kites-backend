@@ -1,7 +1,8 @@
 import { BadRequestException, Body, Controller, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { IsOptional, IsString, MaxLength } from 'class-validator';
+import { Prisma } from '@prisma/client';
+import { IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
 import { CurrentUser, Roles, type AuthUser } from '../../common/auth.decorators';
 import { pageArgs, PageQuery, toPage } from '../../common/paging';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -13,6 +14,54 @@ import { renderWhatsApp, WA_TEMPLATES } from './whatsapp.templates';
 export class SmsTestDto {
   /** Defaults to the admin's own phone. */
   @IsOptional() @IsString() @MaxLength(20) phone?: string;
+}
+
+/** Delivery statuses the log can be filtered by. */
+const LOG_STATUSES = ['failed', 'sent', 'delivered', 'read', 'skipped', 'logged'] as const;
+type LogStatus = (typeof LOG_STATUSES)[number];
+
+export class SmsLogQuery extends PageQuery {
+  /** failed: not sent or WhatsApp reported a failure; sent: went out, no receipt yet; delivered / read: WhatsApp receipt. */
+  @IsOptional() @IsIn(LOG_STATUSES) status?: LogStatus;
+  /** One message type, e.g. orderBill. */
+  @IsOptional() @IsString() @MaxLength(40) event?: string;
+  /** A mobile number (any part of it) or words in the message. */
+  @IsOptional() @IsString() @MaxLength(80) q?: string;
+}
+
+/** Prisma filter for the log's status filter (the send result and WhatsApp's receipt together). */
+function logStatusWhere(status: LogStatus): Prisma.SmsMessageWhereInput {
+  switch (status) {
+    case 'failed':
+      return { OR: [{ status: 'FAILED' }, { deliveryStatus: 'failed' }] };
+    case 'sent':
+      return { status: 'SENT', OR: [{ deliveryStatus: null }, { deliveryStatus: 'sent' }] };
+    case 'delivered':
+    case 'read':
+      return { status: 'SENT', deliveryStatus: status };
+    case 'skipped':
+      return { status: 'SKIPPED' };
+    case 'logged':
+      return { status: 'LOGGED' };
+  }
+}
+
+/** The log's filters as a Prisma where clause. */
+export function logWhere(q: Pick<SmsLogQuery, 'status' | 'event' | 'q'>): Prisma.SmsMessageWhereInput {
+  const and: Prisma.SmsMessageWhereInput[] = [];
+  if (q.status) and.push(logStatusWhere(q.status));
+  if (q.event) and.push({ event: q.event });
+  const text = q.q?.trim();
+  if (text) {
+    const digits = text.replace(/\D/g, '');
+    // A number: matched on its digits (+91 98765 43210, 98765…); otherwise the message text.
+    and.push(
+      digits.length >= 3 && /^[\d\s+()-]+$/.test(text)
+        ? { to: { contains: digits.length > 10 ? digits.slice(-10) : digits } }
+        : { body: { contains: text, mode: 'insensitive' } },
+    );
+  }
+  return and.length ? { AND: and } : {};
 }
 
 @ApiTags('SMS')
@@ -43,11 +92,11 @@ export class SmsController {
     };
   }
 
-  /** Delivery log, newest first. */
+  /** Delivery log, newest first; filtered by status, message type and number / text. */
   @Get('messages')
-  async messages(@Query() q: PageQuery) {
+  async messages(@Query() q: SmsLogQuery) {
     const { limit, args } = pageArgs(q, 20);
-    const rows = await this.prisma.smsMessage.findMany({ orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], ...args });
+    const rows = await this.prisma.smsMessage.findMany({ where: logWhere(q), orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], ...args });
     const page = toPage(rows, limit);
     return {
       messages: page.items.map((m) => ({
