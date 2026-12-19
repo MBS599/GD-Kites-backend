@@ -207,6 +207,17 @@ export const WA_TEMPLATES: Record<SmsEvent, WaTemplate> = {
     examples: ['Mayur', 'https://share.google/3B2SduHzPbttRgvyn'],
     params: same,
   },
+  shopAccountCreated: {
+    name: 'gdk_shop_account_v1',
+    category: 'UTILITY',
+    body:
+      'Hi {{1}},\n\nWe have created your GD Kites account with this mobile number (*{{2}}*), so your shop bills are saved.\n\n' +
+      'Next time, order from home on the GD Kites app:\n{{3}}\n\n' +
+      'Sign in with this *same number* and add your email when asked. That keeps all your bills and orders in one account.' +
+      SIGN,
+    examples: ['Mayur', '+91 98765 43210', 'https://play.google.com/store/apps/details?id=in.gdkites.app'],
+    params: same,
+  },
   test: {
     name: 'gdk_test',
     category: 'UTILITY',

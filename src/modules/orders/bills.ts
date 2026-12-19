@@ -64,10 +64,12 @@ export class BillService {
   }
 
   /** After delivery: the bill goes to the customer on WhatsApp. Never fails the delivery. */
-  sendAfterDelivery(orderId: string) {
+  sendAfterDelivery(orderId: string, opts: { newAccount?: boolean } = {}) {
     void (async () => {
       const o = this.delivered(await this.load(orderId));
       await this.sms.orderBill(o, await this.pdf(o));
+      // Shop bill that created the account: tell them to use this number in the app.
+      if (opts.newAccount) await this.sms.shopAccountCreated(o.customerId, o.contactPhone);
       // First delivery or shop bill of this customer: ask for a Google review (once).
       await this.sms.askForReview(o.customerId, o.contactPhone);
     })().catch((e) => this.logger.warn(`Bill for ${orderId} not sent: ${String(e)}`));

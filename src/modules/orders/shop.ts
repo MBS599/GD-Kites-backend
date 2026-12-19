@@ -306,6 +306,7 @@ export class ShopService {
     const phone = this.phone(dto.phone);
     const name = dto.name.trim().replace(/\s+/g, ' ');
     const hub = await this.prisma.serviceArea.findFirst({ where: { isActive: true }, orderBy: { createdAt: 'asc' } });
+    let newAccount = false;
     const orderId = await this.prisma.tx(async (tx) => {
       if (dto.requestId) {
         const done = await tx.shopRequest.updateMany({ where: { id: dto.requestId, status: 'WAITING' }, data: { status: 'BILLED' } });
@@ -313,6 +314,7 @@ export class ShopService {
       }
       const { subtotal, rows } = await this.price(tx, dto.items);
       const existing = await this.findCustomer(phone);
+      newAccount = !existing;
       const customer =
         existing ??
         (await tx.user.create({
@@ -351,7 +353,8 @@ export class ShopService {
     });
     const full = (await this.prisma.order.findUniqueOrThrow({ where: { id: orderId }, include: orderInclude })) as FullOrder;
     this.realtime.orderUpdated(full);
-    this.bills.sendAfterDelivery(orderId);
+    // A new number: the account was just made, so the customer also hears how to use it.
+    this.bills.sendAfterDelivery(orderId, { newAccount });
     // Customers with the app: a thank-you that opens this purchase (bill inside).
     this.push.notifyUser(full.customerId, shopBillPush(full.id, full.number, full.total));
     return { order: orderOut(full) };

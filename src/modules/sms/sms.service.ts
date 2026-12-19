@@ -12,7 +12,7 @@ import {
   type SmsProvider,
 } from './sms.providers';
 import { WhatsAppWebSession } from './whatsapp-web.session';
-import { clipVars, maskSecret, renderSms, secretVarOf, SMS_EVENTS, type SmsEvent } from './sms.templates';
+import { clipVars, maskSecret, PLAY_STORE_URL, renderSms, secretVarOf, SMS_EVENTS, type SmsEvent } from './sms.templates';
 import { renderWhatsApp } from './whatsapp.templates';
 import { pushFor, PushService, reviewPush } from './push.service';
 
@@ -291,6 +291,24 @@ export class SmsService {
       event: 'reviewRequest',
       to: contactPhone || customer.phone || '',
       vars: [firstName(customer.name), url],
+      userId: customer.id,
+    });
+  }
+
+  /**
+   * After a shop-counter bill that created the customer's account: tells them an account now
+   * exists for this number, so they sign in to the app with it (and add their email there)
+   * instead of signing up again. Sent after the bill; respects "messages off".
+   */
+  async shopAccountCreated(customerId: string, contactPhone?: string | null) {
+    const customer = await this.prisma.user.findUnique({ where: { id: customerId } });
+    if (!customer || customer.role !== 'CUSTOMER' || !customer.smsEnabled) return;
+    const to = contactPhone || customer.phone || '';
+    const n = normalizeIndianMobile(to);
+    this.enqueue({
+      event: 'shopAccountCreated',
+      to,
+      vars: [firstName(customer.name), n ? `+91 ${n.slice(2, 7)} ${n.slice(7)}` : to, PLAY_STORE_URL],
       userId: customer.id,
     });
   }

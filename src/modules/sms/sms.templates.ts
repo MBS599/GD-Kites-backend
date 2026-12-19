@@ -134,6 +134,15 @@ export const SMS_TEMPLATES = {
     text: 'Hi {#var#}, thank you for shopping with GD Kite Center! If you liked our kites and service, please rate us on Google, it takes a few seconds: {#var#}',
     long: [1],
   },
+  /**
+   * After a shop-counter bill that created the customer's account (new number): how to use it.
+   * [first name, mobile, app link]
+   */
+  shopAccountCreated: {
+    audience: 'customer',
+    text: 'Hi {#var#}, we have created your GD Kites account with this mobile number ({#var#}). Next time, order from home on the GD Kites app: {#var#} Sign in with this same number and add your email when asked, so all your bills and orders stay in one account.',
+    long: [2],
+  },
 
   /** Admin "send test message" from Settings. */
   test: {
@@ -153,6 +162,9 @@ export const SMS_TEMPLATES = {
     order?: readonly number[];
   }
 >;
+
+/** The customer app on Google Play (shared by messages and the app-update check). */
+export const PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=in.gdkites.app';
 
 export type SmsEvent = keyof typeof SMS_TEMPLATES;
 export const SMS_EVENTS = Object.keys(SMS_TEMPLATES) as SmsEvent[];

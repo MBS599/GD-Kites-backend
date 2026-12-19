@@ -9,6 +9,7 @@ import { Roles } from '../../common/auth.decorators';
 import type { AppSettings, VehicleType } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { deliveryTariffOf } from '../../common/rates';
+import { PLAY_STORE_URL } from '../sms/sms.templates';
 import { vehicleTypeOut } from '../../common/serializers';
 import { summaryNumbers } from '../reports/daily-summary';
 import type { Tariff } from '../../domain/pricing';
@@ -238,7 +239,7 @@ export class AppVersionController {
         url: this.config.get('APK_URL'),
         /** The app is public on Google Play (admin setting): website installs update from there. */
         playStoreLive: s?.playStoreLive ?? false,
-        playStoreUrl: 'https://play.google.com/store/apps/details?id=in.gdkites.app',
+        playStoreUrl: PLAY_STORE_URL,
       },
     };
   }
