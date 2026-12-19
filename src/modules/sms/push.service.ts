@@ -141,9 +141,19 @@ export class PushService {
     return { reachable: users.length, sent: users.length };
   }
 
+  /**
+   * Sends to every install of one user and says how it went: devices tried and how many
+   * Firebase accepted. Throws only when no access token can be had (then none were sent).
+   */
+  async sendCounted(userId: string, message: PushMessage): Promise<{ devices: number; ok: number }> {
+    if (!this.enabled) return { devices: 0, ok: 0 };
+    return this.sendToUser(userId, message);
+  }
+
   private async sendToUser(userId: string, message: PushMessage) {
     const devices = await this.prisma.deviceToken.findMany({ where: { userId } });
-    if (!devices.length) return;
+    let ok = 0;
+    if (!devices.length) return { devices: 0, ok };
     const client = await this.auth!.getClient();
     const { token: accessToken } = await client.getAccessToken();
     for (const d of devices) {
@@ -161,7 +171,10 @@ export class PushService {
         }),
         signal: AbortSignal.timeout(10_000),
       });
-      if (res.ok) continue;
+      if (res.ok) {
+        ok++;
+        continue;
+      }
       const text = await res.text();
       // App uninstalled or token replaced: stop sending to it.
       if (res.status === 404 || text.includes('UNREGISTERED') || text.includes('registration-token-not-registered')) {
@@ -170,5 +183,6 @@ export class PushService {
         this.logger.warn(`push to ${userId} failed: HTTP ${res.status} ${text.slice(0, 200)}`);
       }
     }
+    return { devices: devices.length, ok };
   }
 }

@@ -1,8 +1,10 @@
-import { Body, Controller, Get, Put } from '@nestjs/common';
+import { Body, Controller, Get, Post, Put } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
-import { IsBoolean, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
-import { Public, Roles } from '../../common/auth.decorators';
+import { Throttle } from '@nestjs/throttler';
+import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { CurrentUser, Public, Roles, type AuthUser } from '../../common/auth.decorators';
+import { BROADCAST_SCREENS, BroadcastService, type BroadcastScreen } from './broadcast.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { festivalOut } from './promo-push.service';
 
@@ -20,6 +22,19 @@ export class MarketingDto {
   @IsOptional() @IsInt() @Min(1) @Max(60) festivalDays?: number;
 }
 
+const trimReq = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
+
+/** A custom push to every customer. */
+export class BroadcastDto {
+  @Transform(trimReq) @IsString() @MinLength(2) @MaxLength(65) title: string;
+  @Transform(trimReq) @IsString() @MinLength(2) @MaxLength(240) body: string;
+  /** Screen the app opens on tap (default home). */
+  @IsOptional() @IsIn([...BROADCAST_SCREENS]) screen?: BroadcastScreen | null;
+  /** Optional https link opened on tap instead. */
+  @IsOptional() @Transform(trim) @IsString() @MaxLength(500) @Matches(/^https:\/\/\S+$/, { message: 'Link must start with https://' })
+  url?: string | null;
+}
+
 const SELECT = {
   promoPushEnabled: true,
   cartReminderEnabled: true,
@@ -34,7 +49,10 @@ const SELECT = {
 @ApiTags('Marketing')
 @Controller('marketing')
 export class MarketingController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly broadcasts: BroadcastService,
+  ) {}
 
   /** The festival countdown for the customer home screen (null when none is running). */
   @Public()
@@ -58,5 +76,30 @@ export class MarketingController {
   async update(@Body() dto: MarketingDto) {
     const s = await this.prisma.appSettings.upsert({ where: { id: 1 }, create: { id: 1, ...dto }, update: dto, select: SELECT });
     return { ...s, festival: festivalOut(s) };
+  }
+
+  /** Who a broadcast reaches now ("Send to N customers?") and when the next one is allowed. */
+  @ApiBearerAuth()
+  @Roles('ADMIN')
+  @Get('broadcasts/audience')
+  audience() {
+    return this.broadcasts.audience();
+  }
+
+  /** Past broadcasts, newest first (with live progress while one is sending). */
+  @ApiBearerAuth()
+  @Roles('ADMIN')
+  @Get('broadcasts')
+  async broadcastList() {
+    return { items: await this.broadcasts.list() };
+  }
+
+  /** Sends a custom push to every customer with the app; returns at once, sending runs in the background. */
+  @ApiBearerAuth()
+  @Roles('ADMIN')
+  @Throttle({ default: { limit: 3, ttl: 60_000 } })
+  @Post('broadcasts')
+  broadcast(@CurrentUser() user: AuthUser, @Body() dto: BroadcastDto) {
+    return this.broadcasts.send(dto, { id: user.id, name: user.name });
   }
 }

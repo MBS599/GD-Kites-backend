@@ -182,6 +182,9 @@ model AppSettings {
   festivalDate          String?
   festivalText          String?
   festivalDays          Int          @default(10)
+  /// When the last custom push to all customers was started (claimed atomically: the cooldown
+  /// between two broadcasts, so a double tap or two admins never send it twice).
+  lastBroadcastAt       DateTime?
   /// "Buy at the shop" in the customer app: allowed within this many metres of the shop (the hub).
   shopRadiusM           Int          @default(100)
   /// Google review link (Google Business Profile). Set = customers are asked once, after their
@@ -755,4 +758,31 @@ model ErrorLog {
 
   @@index([createdAt])
   @@index([userId, createdAt])
+}
+
+/// A custom push the admin wrote and sent to every customer with the app (Settings → Marketing).
+model PushBroadcast {
+  id            String    @id @default(uuid())
+  title         String
+  body          String
+  /// In-app screen opened on tap: home | cart | orders (null = home).
+  screen        String?
+  /// Optional https link opened on tap instead of a screen.
+  url           String?
+  /// The admin who sent it (name kept in case the account is removed).
+  sentById      String?
+  sentByName    String
+  /// sending | done | failed
+  status        String    @default("sending")
+  /// Customers with at least one registered device, and their devices.
+  targetUsers   Int       @default(0)
+  targetDevices Int       @default(0)
+  /// Devices Firebase accepted / rejected so far.
+  sentDevices   Int       @default(0)
+  failedDevices Int       @default(0)
+  error         String?
+  createdAt     DateTime  @default(now())
+  finishedAt    DateTime?
+
+  @@index([createdAt])
 }

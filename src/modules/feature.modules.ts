@@ -47,6 +47,7 @@ import { SmsService } from './sms/sms.service';
 import { OtpGenerator } from './sms/otp';
 import { MarketingController } from './sms/marketing.controller';
 import { PromoPushService } from './sms/promo-push.service';
+import { BroadcastService } from './sms/broadcast.service';
 import { PushService } from './sms/push.service';
 import { WhatsAppAdminService } from './sms/whatsapp-admin.service';
 import {
@@ -65,7 +66,7 @@ export class RealtimeModule {}
 @Global()
 @Module({
   controllers: [SmsController, NotificationsController, MarketingController, WhatsAppSetupController, WhatsAppWebhookController, WhatsAppWebController],
-  providers: [SmsService, OtpGenerator, PushService, PromoPushService, WhatsAppAdminService, WhatsAppWebSession],
+  providers: [SmsService, OtpGenerator, PushService, PromoPushService, BroadcastService, WhatsAppAdminService, WhatsAppWebSession],
   exports: [SmsService, OtpGenerator, PushService],
 })
 export class SmsModule {}
